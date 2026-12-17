@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Battle Europe — HD Remake Prototype</title>
+<style>
+  html, body { margin: 0; background: #0a0d05; height: 100%;
+               display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, calc(100vh * 4 / 3));
+           height: min(100vh, calc(100vw * 3 / 4));
+           image-rendering: pixelated; background: #000; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1600" height="1200"></canvas>
+<script src="assets/data.js"></script>
+<script src="js/input.js"></script>
+<script src="js/logic.js"></script>
+<script src="js/debuglog.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
