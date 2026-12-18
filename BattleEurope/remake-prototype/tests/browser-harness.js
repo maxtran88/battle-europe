@@ -21,11 +21,12 @@ module.exports=function boot(options={}){
     requestAnimationFrame:cb=>{raf=cb;},addEventListener:(key,fn)=>(handlers[key]||=[]).push(fn),
     dispatchEvent:e=>(handlers[e.type||'keydown']||[]).forEach(fn=>fn(e)),
     KeyboardEvent:class{constructor(type,opts){Object.assign(this,opts,{type});}preventDefault(){}},
+    ...options.globals,
   };
   sandbox.window=sandbox;vm.createContext(sandbox);
   if(options.html){
     for(const match of fs.readFileSync(options.html,'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(match[1],sandbox);
-  }else for(const file of ['assets/data.js','js/input.js','js/logic.js','js/debuglog.js','js/main.js'])
+  }else for(const file of ['assets/data.js','js/input.js','js/logic.js','js/debuglog.js','js/audio.js','js/main.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),sandbox,{filename:file});
   const fileNames=new Map(Object.entries(sandbox.BE_ASSETS||{}).map(([file,src])=>[src,file]));
   const down=(code,opts={})=>(handlers.keydown||[]).forEach(fn=>fn({code,repeat:false,timeStamp:now,preventDefault(){},...opts}));
@@ -37,7 +38,11 @@ module.exports=function boot(options={}){
   const startMulti=()=>{tap('ArrowDown');tap('Enter');tap('Enter');tap('Enter');tap('Space');tap('Enter');frames(2);};
   return {flow:sandbox.BE_FLOW,logic:sandbox.BE_LOGIC,data:sandbox.BE_DATA,storage,down,up,tap,frames,evaluate,texts,draws,calls,
     entries:sandbox.__beLog,startSingle,startMulti,
-    click:(x,y)=>canvasHandlers.click({clientX:x,clientY:y}),
+    click:(x,y)=>{
+      const event={clientX:x,clientY:y};
+      for(const fn of handlers.click||[])fn(event);
+      canvasHandlers.click(event);
+    },
     blur:()=>handlers.blur.forEach(fn=>fn({})),focus:()=>handlers.focus.forEach(fn=>fn({})),
     visibility:hidden=>{sandbox.document.hidden=hidden;(documents.visibilitychange||[]).forEach(fn=>fn({}));},
   };

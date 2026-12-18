@@ -11,8 +11,7 @@ python3 -m http.server 8765
 # open http://localhost:8765/
 ```
 
-Or just open `index.html` directly in a browser (assets load via relative
-paths, level data is embedded in `assets/data.js`, no fetch).
+For offline play, open the bundled `BattleEurope.html` one folder up. It includes the audio assets. Press a key, click or tap to start audio, and use **MUSIC**, **SOUND** or **MUTE** in the pause menu to adjust playback. [Audio sources and mix](AUDIO.md)
 
 Feel comparison: `index.html?tick=18.2` runs the `-T` turbo tick rate;
 default is the original divisor-2 rate **9.1 Hz**.

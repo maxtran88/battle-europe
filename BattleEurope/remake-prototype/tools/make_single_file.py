@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Build the playable HTML beside the remake-prototype source folder.
-Inline all asset PNGs as data
-URIs (window.BE_ASSETS, used by js/main.js loader) + data/logic/main
-scripts. No external references; opens from file://."""
+Inline artwork, audio and scripts so the game opens from file://."""
 import base64
 import json
 import os
@@ -14,13 +12,17 @@ ROOT = os.path.normpath(os.path.join(HERE, '..'))
 PACKAGE_DIR = os.path.dirname(ROOT)
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(PACKAGE_DIR, 'BattleEurope.html')
 
-assets = {}
 adir = os.path.join(ROOT, 'assets')
-for name in sorted(os.listdir(adir)):
-    if name.endswith('.png'):
-        with open(os.path.join(adir, name), 'rb') as f:
-            assets[name] = ('data:image/png;base64,' +
-                            base64.b64encode(f.read()).decode())
+assets = {}
+for directory, prefix, types in (
+    (adir, '', {'.png': 'image/png'}),
+    (os.path.join(adir, 'audio'), 'audio/', {'.mp3': 'audio/mpeg', '.wav': 'audio/wav'}),
+):
+    for name in sorted(os.listdir(directory)):
+        mime = types.get(os.path.splitext(name)[1])
+        if mime:
+            with open(os.path.join(directory, name), 'rb') as f:
+                assets[prefix + name] = f'data:{mime};base64,' + base64.b64encode(f.read()).decode()
 
 def read(*parts):
     with open(os.path.join(ROOT, *parts)) as f:
@@ -33,7 +35,7 @@ html = html.replace(
     '<script>window.BE_BUILD = ' + json.dumps(build) + ';\n'
     'window.BE_ASSETS = ' + json.dumps(assets) + ';</script>\n'
     '<script>\n' + read('assets', 'data.js') + '\n</script>')
-for name in ('input.js', 'logic.js', 'debuglog.js', 'main.js'):
+for name in ('input.js', 'logic.js', 'debuglog.js', 'audio.js', 'main.js'):
     html = html.replace(f'<script src="js/{name}"></script>',
                         '<script>\n' + read('js', name) + '\n</script>')
 assert 'src="assets/' not in html and 'src="js/' not in html

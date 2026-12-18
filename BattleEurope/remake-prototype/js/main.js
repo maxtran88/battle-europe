@@ -41,7 +41,8 @@ const rawDown = new Set(), blockedUntilUp = new Set();
 let playerInputs = [], playerTrackers = [];
 let password = '', passwordMsg = '';
 let level = 0, carry = null, pauseSel = 0;
-let musicOn = true, soundOn = true;
+let musicOn = true, soundOn = true, muted = false;
+const audio = BE_AUDIO();
 let copyProtDone = false, copyInput = '', copyPage = 0, copyLine = 0;
 let top10 = null, nameInput = '';
 try { top10 = JSON.parse(localStorage.getItem('be-top10')) || null; } catch (e) {}
@@ -80,7 +81,7 @@ function playEvents(events) {
         ...(kind==='fire'?{shellType:type}:{}), desiredHeading:controls?.keys.desiredHeading ?? null});
     }
   }
-  registerRecoils(events); registerCollapses(events); sfx(events);
+  registerRecoils(events); registerCollapses(events); audio.play(events);
 }
 
 function registerRecoils(events) {
@@ -144,6 +145,7 @@ function changeScreen(next) {
   for(const code of rawDown) blockedUntilUp.add(code);
   if(next==='ready'){ready=[false,false];releasedFrames=0;}
   screen=next;
+  syncAudio();
 }
 function trackPlayers(tickFloat,levelStart=false) {
   game.players.forEach((p,i)=>{if(p.alive)playerTrackers[i](game,playerInputs[i].keys.desiredHeading,tickFloat,levelStart,p);});
@@ -171,28 +173,23 @@ document.addEventListener?.('visibilitychange', () => {
   if (document.hidden) debugLog.flush(true);
 });
 
-let audioCtx = null;
-
-function beep(freq, dur, type = 'square', gain = 0.04) {
-  try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-    o.type = type; o.frequency.value = freq;
-    g.gain.setValueAtTime(gain, audioCtx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
-    o.connect(g).connect(audioCtx.destination);
-    o.start(); o.stop(audioCtx.currentTime + dur);
-  } catch (e) { /* audio is placeholder-only */ }
+function syncAudio() {
+  const scene = screen === 'help' ? helpReturn : screen;
+  let track;
+  if (scene === 'menu') track = 'TITLE';
+  else if (['mode', 'faction', 'password', 'ready'].includes(scene)) track = 'OPTION';
+  else if (scene === 'playing' || scene === 'paused') track = 'WAR' + (game.mapIndex % 4 + 1);
+  audio.sync(track, musicOn, soundOn, muted);
 }
-function sfx(events) {
-  if (!soundOn) return;
-  for (const e of events) {
-    if (e.kind === 'fire') beep(220, 0.08, 'sawtooth', 0.02);
-    else if (e.kind === 'kill') beep(90, 0.25, 'triangle', 0.08);
-    else if (e.kind === 'item') beep(880, 0.12, 'sine', 0.05);
-    else if (e.kind === 'playerHit') beep(140, 0.2, 'square', 0.06);
-    else if (e.kind === 'airstrike') beep(440, 0.4, 'sawtooth', 0.04);
-  }
+function unlockAudio() {
+  audio.unlock();
+  syncAudio();
+}
+function toggleAudio() {
+  if (pauseSel === 2) musicOn = !musicOn;
+  else if (pauseSel === 3) soundOn = !soundOn;
+  else if (pauseSel === 4) muted = !muted;
+  syncAudio();
 }
 
 function loadTop10() {
@@ -260,10 +257,12 @@ function loseFocus(){
 }
 addEventListener('blur',loseFocus);
 addEventListener('focus',()=>{pageFocused=true;});
+addEventListener('click', unlockAudio, { capture: true });
 document.addEventListener?.('visibilitychange',()=>{
   if(document.hidden)loseFocus();else pageFocused=document.hasFocus?.()??true;
 });
 addEventListener('keydown',e=>{
+  if (!e.repeat) unlockAudio();
   const code=e.code==='NumpadEnter'&&screen!=='playing'&&screen!=='ready'?'Enter':e.code;
   const slot=keyOwner(e.code,screen==='playing'?game.mode:selectedMode);
   debugLog.add('keydown',{code:e.code,repeat:!!e.repeat,screen,tick:game?.tick,
@@ -311,11 +310,11 @@ addEventListener('keydown',e=>{
   }else if(screen==='help'){
     if(['Escape','Enter','Space','Backspace'].includes(code)){e.preventDefault();changeScreen(helpReturn);}
   }else if(screen==='paused'){
-    if(up)pauseSel=(pauseSel+4)%5;if(down)pauseSel=(pauseSel+1)%5;
+    if(up)pauseSel=(pauseSel+5)%6;if(down)pauseSel=(pauseSel+1)%6;
     if(code==='Escape')changeScreen('playing');
     if(confirm)pausePick();
-    if(!e.repeat&&['ArrowLeft','ArrowRight','KeyA','KeyD'].includes(code)){
-      if(pauseSel===2)musicOn=!musicOn;if(pauseSel===3)soundOn=!soundOn;}
+    if(!e.repeat&&['ArrowLeft','ArrowRight','KeyA','KeyD'].includes(code)&&pauseSel>=2&&pauseSel<=4)
+      toggleAudio();
   }else if(screen==='europe'&&['Enter','Space','Escape'].includes(code))europeContinue();
   else if(screen==='copyprot'){
     if(code==='Escape'){carry=null;copyInput='';changeScreen('menu');}
@@ -365,7 +364,7 @@ function padLayout(cx, top) {
     y: top + Math.floor(i / 3) * (bh + gap), w: bw, h: bh, key: k }));
 }
 function pauseLayout() {
-  return [0, 1, 2, 3, 4].map(i => ({ x: 520, y: 400 + i * 124, w: 560, h: 96 }));
+  return [0, 1, 2, 3, 4, 5].map(i => ({ x: 520, y: 400 + i * 108, w: 560, h: 96 }));
 }
 function helpBackLayout() { return { x: 620, y: 1046, w: 360, h: 72 }; }
 function continueLayout() { return { x: 620, y: 880, w: 360, h: 92 }; }
@@ -410,7 +409,7 @@ function padPress(which, key) {
 }
 function pausePick(){
   if(pauseSel===0)changeScreen('playing');else if(pauseSel===1)openHelp('paused');
-  else if(pauseSel===2)musicOn=!musicOn;else if(pauseSel===3)soundOn=!soundOn;
+  else if(pauseSel<=4)toggleAudio();
   else{menuSel=selectedMode==='multi'?1:0;changeScreen('menu');}
 }
 function menuPick(){
@@ -1205,7 +1204,8 @@ function drawPause() {
   titleBlock('BATTLE EUROPE', 'PAUSED', 'Level ' + (game.level + 1) +
              ' · Score ' + game.score);
   const items=[['RESUME','Continue this run',undefined],['HELP','Rewards and controls',undefined],
-    ['MUSIC','Background music',musicOn?'ON':'OFF'],['SOUND','Sound effects',soundOn?'ON':'OFF'],['QUIT','Abandon this run',undefined]];
+    ['MUSIC','Background music',musicOn?'ON':'OFF'],['SOUND','Sound effects',soundOn?'ON':'OFF'],
+    ['MUTE','All audio',muted?'ON':'OFF'],['QUIT','Abandon this run',undefined]];
   pauseLayout().forEach((r, i) =>
     drawButton(r, items[i][0], items[i][1], i === pauseSel, items[i][2]));
   footerHint('↑ ↓ select · ← → / Enter toggle · Esc resume');

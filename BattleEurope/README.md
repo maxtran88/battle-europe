@@ -15,6 +15,8 @@ MULTI: each player presses their fire key or clicks READY, then both release con
 
 The camera fits both tanks. Separate HUD panels show HP, armor level, spare lives, personal effects and pickup feedback; freeze/gate/AIR are shared. Widely separated tanks become smaller to stay visible. Pause/HELP stop the simulation. N toggles smoothing, F8 toggles input diagnostics, F9 downloads the playtest log (Fn+F8/F9 on some Macs).
 
+Press a key, click or tap to start audio. The pause menu has independent **MUSIC** and **SOUND** switches and a **MUTE** switch for both. [Audio sources and mix](remake-prototype/AUDIO.md)
+
 Actual keyboard rollover is hardware-dependent. If simultaneous keys disappear, try P1 F instead of Space, and P2 Backslash/numpad instead of Enter. No software filter can reconstruct keys the keyboard never reports. Physical two-player keyboard validation is still required.
 
 ## Upgrade tiers
@@ -35,6 +37,6 @@ This refreshes `BattleEurope.html`, `../docs/index.html` and `../docs/.nojekyll`
 
 Scores and logs stay in browser localStorage, with separate solo/team scoreboards and no online synchronization. Local-file and hosted origins have separate storage. F9 exports the current and, when available, prior session; schema 2 identifies player/run/life. F9 is diagnostic export, not a game save.
 
-`remake-prototype.zip` is the source archive. Tests are dependency-free Node scripts in `remake-prototype/tests`; the original-data audit reads `../reverse-engineering/extracted`. The installer/DOSBox version and English patch are separate from this HTML remake. Approved transparent shell art now distinguishes damage 1 (26×8 px), damage 2 fire ring (38×12 px), and damage 4 POW comet (54×18 px), rotated along each barrel axis. Firing and damage logic are unchanged. See the [shell comparison](SHELL-TYPE-COMPARISON.png) and [tank firing render](TANK-FIRING-COMET.png).
+`remake-prototype.zip` contains the source and standalone HTML. Tests are dependency-free Node scripts in `remake-prototype/tests`; the original-data audit reads `../reverse-engineering/extracted`. The installer/DOSBox version and English patch are separate from this HTML remake. Approved transparent shell art now distinguishes damage 1 (26×8 px), damage 2 fire ring (38×12 px), and damage 4 POW comet (54×18 px), rotated along each barrel axis. Firing and damage logic are unchanged. See the [shell comparison](SHELL-TYPE-COMPARISON.png) and [tank firing render](TANK-FIRING-COMET.png).
 
 Shell alignment has been corrected for every tier/faction/heading, including firing while moving. See the [measured before/after report and diagnostic frames](SHELL-ALIGNMENT.md).

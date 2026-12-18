@@ -666,6 +666,7 @@ function stepShells(state) {
     if (s.owner === 'enemy' && state.gateTimer > 0 && isGateCell(nx, ny)) {
       s.dead = true;
       state.effects.push({ kind: 'explosion', x: nx, y: ny, t: 0 });
+      state.events.push({ kind: 'impact' });
       continue;
     }
     // Terrain hit only when height - shell height >= 8 (0x5677).
@@ -673,6 +674,7 @@ function stepShells(state) {
       s.dead = true;
       state.effects.push({ kind: 'explosion', x: nx, y: ny, t: 0 });
       transformTile(state, nx, ny, s.type);
+      state.events.push({ kind: 'impact' });
       continue;
     }
     s.px = s.x; s.py = s.y;
@@ -686,6 +688,7 @@ function stepShells(state) {
         s.dead = true;
         // damage = type, doubled while double-damage active (§5)
         damageEnemy(state, hit, s.type * ((shooter ? shooter.powerTimer>0 : state.tick<s.powerUntilTick) ? 2 : 1));
+        if (!hit.dead) state.events.push({ kind: 'impact' });
       }
     } else {
       for (const p of state.players)
@@ -694,14 +697,17 @@ function stepShells(state) {
           if (p.shieldTimer<=0) {
             p.hp--;
             state.events.push({kind:'playerHit',playerId:p.id,lifeId:p.lifeId});
-          }
+          } else state.events.push({ kind: 'impact' });
         }
     }
   }
   // Opposing shells in same cell annihilate (rules §5).
   for (const a of state.shells) for (const b of state.shells)
     if (a !== b && !a.dead && !b.dead && a.owner !== b.owner &&
-        a.x === b.x && a.y === b.y) { a.dead = b.dead = true; }
+        a.x === b.x && a.y === b.y) {
+      a.dead = b.dead = true;
+      state.events.push({ kind: 'impact' });
+    }
   state.shells = state.shells.filter(s => !s.dead);
 }
 
@@ -917,6 +923,7 @@ function step(state, input = {}) {
     state.deathTimer = cfg.deathDelayTicks;
     state.deathSetTick = state.tick;
     state.effects.push({ kind: 'explosion', x: p.x, y: p.y, t: 0 });
+    state.events.push({ kind: 'tankBlast' });
   }
   if (!p.alive && input.heldHeading != null)
     logMoveWait(state, p, input.heldHeading, 'respawning', 0);
