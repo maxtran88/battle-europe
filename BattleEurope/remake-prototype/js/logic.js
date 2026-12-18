@@ -145,6 +145,8 @@ function levelData(data, mapIndex) {
  * config. Campaign: ALLIES maps 0->19, GERMAN maps 19->0 (rules §2);
  * difficulty tables indexed by level only. */
 function createGame(data, opts = {}) {
+  if (opts.mode === 'multi' && (opts.lives !== undefined || opts.upgrade !== undefined))
+    throw new TypeError('MULTI economy requires per-player states');
   const cfg = Object.assign({}, CONFIG, opts.config || {});
   const faction = opts.faction || 'allies';
   const level = Math.max(0, Math.min(19, opts.level || 0));
@@ -152,6 +154,7 @@ function createGame(data, opts = {}) {
   const ld = levelData(data, mapIndex);
   const spec = LEVELS[level];
   const state = {
+    mode: opts.mode || 'single', players: [], respawnStallTicks: 0,
     cfg, tick: 0, phase: 'playing', // playing|won|lost
     faction, level, mapIndex,
     cells: ld.cells.slice(),
@@ -160,20 +163,33 @@ function createGame(data, opts = {}) {
     rng: mulberry32(opts.seed || 1993),
     score: opts.score || 0,
     hiscore: opts.hiscore || 0, // session-best, reset per run (rules §9)
-    lives: opts.lives !== undefined ? opts.lives : cfg.startLives,
     airstrikes: cfg.startAirstrikes, // reset 3 every level (rules §6)
-    upgrade: opts.upgrade || 0, upgradesThisLevel: 0,
-    player: null, enemies: [], shells: [], items: [], effects: [],
+    upgradesThisLevel: 0,
+    enemies: [], shells: [], items: [], effects: [],
     bombs: [],
     remaining: cfg.totalEnemies, toSpawn: cfg.totalEnemies,
     composition: spec.composition.slice(),
     cap: spec.cap, spawnInterval: spec.spawnInterval,
     spawnTimer: spec.spawnInterval, spawnCycle: 0, itemCycle: 0,
-    freezeTimer: 0, powerTimer: 0, gateTimer: 0,
-    deathTimer: 0, clearTimer: -1, hqDestroyed: false,
+    freezeTimer: 0, gateTimer: 0,
+    clearTimer: -1, hqDestroyed: false,
     bonusApplied: false, events: [],
   };
-  spawnPlayer(state, true);
+  if (!['single', 'multi'].includes(state.mode)) throw new TypeError('Unknown game mode');
+  state.players = Array.from({ length: state.mode === 'multi' ? 2 : 1 }, (_, slot) => ({
+    id: 'p' + (slot + 1), team: 'players', status: 'waiting', lifeId: 0,
+    lives: opts.playerStates?.[slot]?.lives ?? opts.lives ?? cfg.startLives,
+    upgrade: opts.playerStates?.[slot]?.upgrade ?? opts.upgrade ?? 0,
+    powerTimer: 0, deathTimer: 0, ...opts.playerStates?.[slot],
+  }));
+  // Legacy solo accessors alias canonical actor fields; no second mutable copy.
+  if (state.mode === 'single') {
+    Object.defineProperty(state, 'player', { get: () => state.players[0] });
+    for (const key of ['lives', 'upgrade', 'powerTimer', 'deathTimer', 'deathSetTick'])
+      Object.defineProperty(state, key, { get: () => state.players[0][key],
+        set: value => { state.players[0][key] = value; } });
+  }
+  for (let slot = 0; slot < state.players.length; slot++) spawnPlayer(state, true, 2, slot);
   return state;
 }
 
@@ -181,6 +197,11 @@ function createGame(data, opts = {}) {
  * upgrade/hiscore persist; airstrikes reset 3, upgradesThisLevel 0. */
 function nextLevel(data, state, opts = {}) {
   return createGame(data, {
+    mode: state.mode,
+    playerStates: state.mode === 'multi' ? state.players.map(p => ({
+      lives: p.lives - (p.status === 'dying' && p.lives > 0 && !p.replacementReserved ? 1 : 0),
+      upgrade: p.alive && p.hp > 0 ? p.upgrade : 0, lifeId: p.lifeId,
+    })) : undefined,
     faction: state.faction, level: state.level + 1,
     score: state.score, lives: state.lives, upgrade: state.upgrade,
     hiscore: state.hiscore, seed: opts.seed, config: state.cfg,
@@ -201,8 +222,7 @@ function interpPos(ent, tickFloat) {
 
 // Settle to the nearest cell centre: rushing to the destination can
 // still travel almost a full cell even when capped to ~55 ms.
-function settlePlayerMove(state, heading, tickFloat) {
-  const p = state.player;
+function settlePlayerMove(state, heading, tickFloat, p = state.player) {
   if (!p.alive || heading === p.moveHeading) return;
   const v = interpPos(p, tickFloat);
   if (v.progress >= 1) return;
@@ -216,10 +236,9 @@ function settlePlayerMove(state, heading, tickFloat) {
   p.moveDurTicks = Math.min(remaining, 0.5);
 }
 
-function facePlayer(state, heading, tickFloat) {
-  const p = state.player;
+function facePlayer(state, heading, tickFloat, p = state.player) {
   if (!p.alive || p.hp <= 0 || heading === p.heading) return;
-  settlePlayerMove(state, heading, tickFloat);
+  settlePlayerMove(state, heading, tickFloat, p);
   p.heading = heading;
   p.stepRequested = false;
 }
@@ -279,22 +298,31 @@ function isGateCell(x, y) {
   return GATE_CELLS.some(([gx, gy]) => gx === x && gy === y);
 }
 
-function spawnPlayer(state, first, heading = 2) {
-  // Respawn: x=28, first free y in {16,15,17,14} (rules §4).
+function spawnPlayer(state, first, heading = 2, slot = 0) {
+  const old = state.players[slot];
   let y = 15;
-  if (!first) {
+  if (state.mode === 'multi') {
+    const rows = slot === 0 ? [15,14,16,17] : [16,17,15,14];
+    y = rows.find(cy => cellPassable(state, 28, cy, 28, cy, old));
+    if (y === undefined) return false;
+  } else if (!first) {
     for (const cy of RESPAWN_YS)
       if (cellPassable(state, 28, cy, 28, cy, null, true)) { y = cy; break; }
   }
-  state.player = {
+  const p = {
+    id: old.id, team: 'players', lifeId: old.lifeId + 1, status: 'active',
+    lives: old.lives, upgrade: old.upgrade, powerTimer: state.mode === 'single' ? old.powerTimer : 0,
+    deathTimer: 0, replacementReserved: false,
     x: 28, y, px: 28, py: y, fromX: 28, fromY: y,
-    moveStartTick: -99, moveDurTicks: 1, moveHeading: heading,
-    heading,
-    hp: PLAYER_HP[state.upgrade], maxHp: PLAYER_HP[state.upgrade],
+    moveStartTick: -99, moveDurTicks: 1, moveHeading: heading, heading,
+    hp: PLAYER_HP[old.upgrade], maxHp: PLAYER_HP[old.upgrade],
     fireTimer: 0, stepRequested: false, queuedFire: false,
-    shieldTimer: state.cfg.respawnShieldTicks, // spawn+respawn (rules §6)
-    speedTimer: 0, alive: true,
+    shieldTimer: state.cfg.respawnShieldTicks, speedTimer: 0,
   };
+  Object.defineProperty(p, 'alive', { get: () => p.status === 'active',
+    ...(state.mode === 'single' ? { set: value => { p.status = value ? 'active' : 'out'; } } : {}) });
+  state.players[slot] = p;
+  return true;
 }
 
 /* Collision (rules §4/§7, code 0x3a21/0x4f4f): bounds, occupancy,
@@ -306,16 +334,18 @@ function cellBlocker(state, x, y, fromX, fromY, self, ignoreOccupancy) {
   if (!t) return 'missingTile';
   if (t.impassable) return 'impassableTile';
   if (isHQ(x, y)) return 'hq';
-  if (state.gateTimer > 0 && isGateCell(x, y) && self !== state.player)
+  if (state.gateTimer > 0 && isGateCell(x, y) && self?.team !== 'players')
     return 'hqGate';
   const from = tileAt(state, fromX, fromY);
   if (from && Math.abs(t.height - from.height) > 8) return 'heightStep';
   if (ignoreOccupancy) return null;
-  // The player can settle back into its departure cell on a turn.
-  if (state.player && state.player.alive && self !== state.player &&
-      ((state.player.x === x && state.player.y === y) ||
-       (state.player.px === x && state.player.py === y &&
-        interpPos(state.player, state.tick).progress < 1))) return 'player';
+  if (state.moveReservations) {
+    const occupied = state.moveReservations.find(r => r.ent !== self && r.x === x && r.y === y);
+    if (occupied) return occupied.ent.team === 'players' ? 'player' : 'enemy';
+  }
+  for (const p of state.players)
+    if (p.alive && self !== p && ((p.x === x && p.y === y) ||
+        (p.px === x && p.py === y && interpPos(p, state.tick).progress < 1))) return 'player';
   return state.enemies.some(e => e !== self && !e.dead && e.x === x && e.y === y)
     ? 'enemy' : null;
 }
@@ -335,6 +365,7 @@ function tryMove(state, ent, heading, durTicks) {
   ent.moveStartTick = state.tick;
   ent.moveDurTicks = durTicks;
   ent.moveHeading = heading;
+  state.moveReservations?.push({ ent, x: nx, y: ny });
   return null;
 }
 
@@ -363,18 +394,18 @@ function fireShell(state, owner, x, y, heading, type, ent) {
                       moveStartTick: state.tick + 1,
                       moveDurTicks: state.cfg.shellMoveTicks,
                       moveHeading: heading, spawnTick: state.tick,
-                      heading, owner, type, timer: 2 });
-  const event = { kind: 'fire', x, y, owner, heading, type, ent: ent || null };
+                      heading, owner, shooterId: ent?.id ?? null, lifeId: ent?.lifeId ?? null, type, timer: 2 });
+  const event = { kind: 'fire', x, y, owner, heading, type, ent: ent || null,
+    playerId: ent?.id ?? null, lifeId: ent?.lifeId ?? null };
   state.events.push(event);
   return event;
 }
 
-function firePlayer(state) {
-  const p = state.player;
+function firePlayer(state, p = state.player) {
   if (state.phase !== 'playing' || !p.alive || p.hp <= 0 || p.fireTimer > 0) return null;
   p.queuedFire = false;
   p.fireTimer = state.cfg.fireCooldownTicks;
-  const type = state.upgrade === 4 || state.powerTimer > 0 ? 2 : 1;
+  const type = p.upgrade === 4 || p.powerTimer > 0 ? 2 : 1;
   return fireShell(state, 'player', p.x, p.y, p.heading, type, p);
 }
 
@@ -409,7 +440,7 @@ function dropItem(state) {
     const t = tileAt(state, x, y);
     // Keep the original sprite exclusions and reject cells the player cannot enter.
     const spr = t && t.sprite;
-    const rejected = !cellPassable(state, x, y, x, y, state.player, true) ||
+    const rejected = (!t || t.impassable || isHQ(x, y)) ||
       (spr !== undefined && ((spr >= 0xab && spr <= 0xc2) || (spr >= 0xdb && spr <= 0x139)));
     if (!rejected) {
       state.items.push({ kind, code, x, y, t: state.cfg.itemLifetimeTicks });
@@ -418,10 +449,9 @@ function dropItem(state) {
   }
 }
 
-function killInDiamond(state) {
+function killInDiamond(state, p = state.player) {
   // Diamond bomb (rules §6): rows y-9.., widths 1,3,...,15,...,1
   // around player — Manhattan radius 8 with row widths as coded.
-  const p = state.player;
   for (const e of state.enemies) {
     if (e.dead) continue;
     const dy = e.y - p.y, dx = Math.abs(e.x - p.x);
@@ -430,38 +460,39 @@ function killInDiamond(state) {
   }
 }
 
-function applyItem(state, kind) {
-  const p = state.player, cfg = state.cfg;
-  state.events.push({ kind: 'item', item: kind });
+function applyItem(state, kind, p = state.player) {
+  const cfg = state.cfg;
+  state.events.push({ kind: 'item', item: kind, playerId: p.id, lifeId: p.lifeId });
   switch (kind) {
-    case '1up': state.lives += 1; break;
-    case 'bomb': killInDiamond(state); break;
+    case '1up': p.lives += 1; break;
+    case 'bomb': killInDiamond(state, p); break;
     case 'fire': state.airstrikes += 1; break;
     case 'time': state.freezeTimer = cfg.freezeTicks; break;
-    case 'pow': state.powerTimer = cfg.powerTicks; break;
+    case 'pow': p.powerTimer = cfg.powerTicks; break;
     case 'shield': p.shieldTimer = cfg.shieldTicks; break;
     case 'gate': state.gateTimer = cfg.gateTicks; break;
     case 'speed': p.speedTimer = cfg.speedTicks; break;
     case 'score5': state.score += 5; break;
     case 'score10': state.score += 10; break;
     case 'upgrade':
-      state.upgrade = Math.min(4, state.upgrade + 1);
-      state.upgradesThisLevel += 1; // counts even at max (rules §9)
-      // Grant new armor capacity without healing damage to existing armor.
-      p.hp += PLAYER_HP[state.upgrade] - p.maxHp;
-      p.maxHp = PLAYER_HP[state.upgrade];
+      state.upgradesThisLevel += 1; // Capped pickups still earn the level-clear bonus.
+      if (p.upgrade < 4) {
+        p.upgrade++;
+        p.maxHp = PLAYER_HP[p.upgrade];
+        p.hp = p.maxHp; // Original handler reloads current HP only when the tier increases.
+      }
       break;
   }
 }
 
-function airstrike(state) {
+function airstrike(state, p = state.player) {
   // 17x5 rectangle ahead along heading (rules §6). Exact offset by
   // heading parity not fully traced — rectangle starts at player
   // cell, extends 17 ahead, 2 either side. Flagged unknown.
-  if (state.airstrikes <= 0 || !state.player.alive) return false;
+  if (state.airstrikes <= 0 || !p.alive) return false;
   state.airstrikes -= 1;
-  const p = state.player, [dx, dy] = HEADINGS[p.heading];
-  state.events.push({ kind: 'airstrike', x: p.x, y: p.y, heading: p.heading });
+  const [dx, dy] = HEADINGS[p.heading];
+  state.events.push({ kind: 'airstrike', x: p.x, y: p.y, heading: p.heading, playerId: p.id, lifeId: p.lifeId });
   for (const e of [...state.enemies]) {
     if (e.dead) continue;
     const rx = e.x - p.x, ry = e.y - p.y;
@@ -614,9 +645,11 @@ function stepShells(state) {
     s.timer -= 1;
     if (s.timer > 0) continue;
     s.timer = state.cfg.shellMoveTicks;
+    const shooter = state.mode === 'single' ? state.player :
+      state.players.find(p=>p.id===s.shooterId && p.lifeId===s.lifeId && p.alive);
+    const anchor = shooter || {x:s.ox,y:s.oy};
     if (s.owner === 'player' &&
-        (Math.abs(s.x - state.player.x) > 7 ||
-         Math.abs(s.y - state.player.y) > 7)) { s.dead = true; continue; }
+        (Math.abs(s.x - anchor.x) > 7 || Math.abs(s.y - anchor.y) > 7)) { s.dead = true; continue; }
     const [dx, dy] = HEADINGS[s.heading];
     const nx = s.x + dx, ny = s.y + dy;
     const t = tileAt(state, nx, ny);
@@ -624,7 +657,7 @@ function stepShells(state) {
     // HQ: enemy shells only (rules §8); player shells cannot hit HQ.
     if (s.owner === 'enemy' && isHQ(nx, ny)) {
       s.dead = true; state.hqDestroyed = true;
-      state.player.hp = 0;
+      if (state.mode === 'single') state.player.hp = 0;
       state.effects.push({ kind: 'explosion', x: nx, y: ny, t: 0 });
       state.events.push({ kind: 'hq' });
       continue;
@@ -652,15 +685,17 @@ function stepShells(state) {
       if (hit) {
         s.dead = true;
         // damage = type, doubled while double-damage active (§5)
-        damageEnemy(state, hit, s.type * (state.powerTimer > 0 ? 2 : 1));
+        damageEnemy(state, hit, s.type * ((shooter ? shooter.powerTimer>0 : state.tick<s.powerUntilTick) ? 2 : 1));
       }
-    } else if (state.player.alive && state.player.hp > 0 &&
-               state.player.x === nx && state.player.y === ny) {
-      s.dead = true;
-      if (state.player.shieldTimer <= 0) {
-        state.player.hp -= 1;
-        state.events.push({ kind: 'playerHit' });
-      }
+    } else {
+      for (const p of state.players)
+        if (p.alive && p.hp>0 && p.x===nx && p.y===ny) {
+          s.dead=true;
+          if (p.shieldTimer<=0) {
+            p.hp--;
+            state.events.push({kind:'playerHit',playerId:p.id,lifeId:p.lifeId});
+          }
+        }
     }
   }
   // Opposing shells in same cell annihilate (rules §5).
@@ -671,7 +706,6 @@ function stepShells(state) {
 }
 
 function stepBombs(state) {
-  const p = state.player;
   for (const b of state.bombs) {
     b.fuse -= 1;
     if (b.fuse > 0) continue;
@@ -680,8 +714,9 @@ function stepBombs(state) {
     state.events.push({ kind: 'bombBlast', x: b.x, y: b.y });
     // Splash: instant player death in 3x3 unless shield (rules §5);
     // 8 neighbours height in (0,0x28) tile-transformed.
-    if (p.alive && p.hp > 0 && p.shieldTimer <= 0 &&
-        Math.abs(p.x - b.x) < 2 && Math.abs(p.y - b.y) < 2) p.hp = 0;
+    for (const p of state.players)
+      if (p.alive && p.hp > 0 && p.shieldTimer <= 0 &&
+          Math.abs(p.x - b.x) < 2 && Math.abs(p.y - b.y) < 2) p.hp = 0;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       if (!dx && !dy) continue;
       const t = tileAt(state, b.x + dx, b.y + dy);
@@ -731,7 +766,7 @@ function logMoveWait(state, p, heading, blockedReason, ticksToArrival) {
   const shell = state.shells.find(e => !e.dead && e.x === x && e.y === y);
   const item = state.items.find(e => !e.dead && e.x === x && e.y === y);
   state.events.push({
-    kind: 'moveBlocked', blockedReason, heldHeading: heading,
+    kind: 'moveBlocked', playerId: p.id, lifeId: p.lifeId, blockedReason, heldHeading: heading,
     heading: p.heading, x: p.x, y: p.y, aheadX: x, aheadY: y,
     tileId: x >= 0 && x < 32 && y >= 0 && y < 32 ? state.cells[y * 32 + x] : null,
     passable: t ? !t.impassable : null, height: t?.height ?? null,
@@ -743,37 +778,10 @@ function logMoveWait(state, p, heading, blockedReason, ticksToArrival) {
   });
 }
 
-function step(state, input = {}) {
-  if (state.phase !== 'playing') return state;
-  state.events = [];
-  state.tick += 1;
-  const p = state.player, cfg = state.cfg;
-
-  // --- timers (tick ISR) ---
-  if (state.freezeTimer > 0) state.freezeTimer -= 1;
-  if (state.powerTimer > 0) state.powerTimer -= 1;
-  if (state.gateTimer > 0) state.gateTimer -= 1;
-  if (p.shieldTimer > 0) p.shieldTimer -= 1;
-  if (p.speedTimer > 0) p.speedTimer -= 1;
-  if (p.fireTimer > 0) p.fireTimer -= 1;
-  for (const e of state.enemies)
-    if (!e.dead && state.freezeTimer <= 0 && e.fireTimer > 0)
-      e.fireTimer -= 1;
-
-  if (p.alive && p.hp > 0) crushCactusOnArrival(state, p);
-  for (const e of state.enemies)
-    if (!e.dead) crushCactusOnArrival(state, e);
-
-  // --- player ---
-  if (p.alive && p.hp > 0) {
-    // Collect at arrival, before continuous movement reserves the next cell.
-    if (interpPos(p, state.tick).progress >= 1)
-      for (const it of state.items)
-        if (!it.dead && it.x === p.x && it.y === p.y) {
-          it.dead = true; applyItem(state, it.kind);
-        }
+function controlPlayer(state, p, input) {
+  const cfg = state.cfg;
     if (input.heading != null && (input.pressed !== false || input.resumed)) {
-      facePlayer(state, input.heading, state.tick);
+      facePlayer(state, input.heading, state.tick, p);
       p.stepRequested = !input.resumed;
     }
     const keepMoving = input.move && input.heading === p.heading;
@@ -794,8 +802,116 @@ function step(state, input = {}) {
     // Remember a press during cooldown. A released hold stops automatic fire.
     if (input.fire && input.firePressed !== false && p.fireTimer > 0)
       p.queuedFire = true;
-    if (input.fire || p.queuedFire) firePlayer(state);
-    if (input.airstrike) airstrike(state);
+    if (input.fire || p.queuedFire) firePlayer(state, p);
+    if (input.airstrike) airstrike(state, p);
+}
+
+function collectItems(state, p, claims = state.items) {
+  if (!p.alive || p.hp <= 0 || interpPos(p, state.tick).progress < 1) return;
+  for (const it of claims)
+    if (!it.dead && it.x === p.x && it.y === p.y) {
+      it.dead = true; applyItem(state, it.kind, p);
+    }
+}
+
+function coopPlayers(state, inputs) {
+  const order = state.tick % 2 === 0 ? [0,1] : [1,0];
+  inputs = inputs.slice();
+  for (const slot of order) {
+    const p = state.players[slot];
+    if (p.status === 'dying' && state.tick > p.deathSetTick && --p.deathTimer <= 0) {
+      if (p.lives > 0) {
+        p.lives--; p.replacementReserved = true; p.status = 'waiting';
+        p.upgrade = p.powerTimer = p.speedTimer = p.shieldTimer = p.fireTimer = 0;
+        p.queuedFire = p.stepRequested = false;
+      } else p.status = 'out';
+    }
+    if (p.status === 'waiting' && p.replacementReserved) {
+      if (spawnPlayer(state, false, 2, slot)) {
+        inputs[slot] = {}; // An intent sampled from the dead life cannot control its replacement.
+        const next = state.players[slot];
+        state.events.push({kind:'respawn', playerId:next.id, lifeId:next.lifeId, x:next.x, y:next.y});
+      } else state.events.push({kind:'respawnWait', playerId:p.id, lifeId:p.lifeId,
+        candidates:[14,15,16,17].map(y=>({x:28,y,reason:cellBlocker(state,28,y,28,y,p)}))});
+    }
+  }
+  const claims = state.items.slice(); // Bomb drops cannot recursively enter this pickup phase.
+  for (const slot of order) collectItems(state, state.players[slot], claims);
+  state.moveReservations = [];
+  for (const ent of [...state.players.filter(p=>p.alive), ...state.enemies.filter(e=>!e.dead)]) {
+    state.moveReservations.push({ent,x:ent.x,y:ent.y});
+    if (ent.team === 'players' && interpPos(ent,state.tick).progress < 1)
+      state.moveReservations.push({ent,x:ent.px,y:ent.py});
+  }
+  // Movement/fire is personal; shared AIR requests are arbitrated after both decisions.
+  for (const slot of order) {
+    const p = state.players[slot], input = inputs[slot] || {};
+    if (p.alive && p.hp > 0) controlPlayer(state, p, {...input, airstrike:false});
+  }
+  delete state.moveReservations;
+  for (const slot of order) {
+    const p = state.players[slot];
+    if (p.alive && p.hp > 0 && inputs[slot]?.airstrike && !airstrike(state,p))
+      state.events.push({kind:'noAirstrike',playerId:p.id,lifeId:p.lifeId});
+  }
+}
+
+function coopDeathsAndResult(state) {
+  for (const p of state.players) {
+    if (p.alive && p.hp <= 0) {
+      p.hp = 0; p.status = 'dying';
+      p.deathSetTick = state.tick + 1; p.deathTimer = state.cfg.deathDelayTicks;
+      p.queuedFire = p.stepRequested = false;
+      for (const sh of state.shells)
+        if (sh.shooterId === p.id && sh.lifeId === p.lifeId)
+          sh.powerUntilTick = state.tick + p.powerTimer;
+      state.effects.push({kind:'explosion',x:p.x,y:p.y,t:0});
+      state.events.push({kind:'death',playerId:p.id,lifeId:p.lifeId,x:p.x,y:p.y});
+    }
+  }
+  const active = state.players.some(p=>p.alive && p.hp>0);
+  const waiting = state.players.some(p=>p.status==='waiting' && p.replacementReserved);
+  if (active || !waiting) state.respawnStallTicks=0;
+  else if (state.freezeTimer<=0) state.respawnStallTicks++;
+  const viable = state.players.some(p=>(p.alive && p.hp>0) ||
+    (p.status==='dying' && p.lives>0) || (p.status==='waiting' && p.replacementReserved));
+  const reason = state.hqDestroyed ? 'hq' : !viable ? 'noPlayers' :
+    state.respawnStallTicks>=90 ? 'spawnBlocked' : null;
+  if (reason) { state.phase='lost'; state.lossReason=reason; }
+}
+
+function step(state, input = {}) {
+  if (state.phase !== 'playing') return state;
+  if (state.mode === 'multi' && !Array.isArray(input)) {
+    if (Object.keys(input).length) throw new TypeError('MULTI inputs must be a slot array');
+    input = [];
+  }
+  state.events = [];
+  state.tick += 1;
+  const p = state.player, cfg = state.cfg;
+
+  // --- timers (tick ISR) ---
+  if (state.freezeTimer > 0) state.freezeTimer -= 1;
+  if (state.gateTimer > 0) state.gateTimer -= 1;
+  for (const actor of state.players)
+    for (const field of ['powerTimer','shieldTimer','speedTimer','fireTimer'])
+      if (actor[field] > 0) actor[field]--;
+  for (const e of state.enemies)
+    if (!e.dead && state.freezeTimer <= 0 && e.fireTimer > 0)
+      e.fireTimer -= 1;
+
+  for (const actor of state.players)
+    if (actor.alive && actor.hp>0) crushCactusOnArrival(state, actor);
+  for (const e of state.enemies)
+    if (!e.dead) crushCactusOnArrival(state, e);
+
+  // Solo retains the original death/input cadence; the world still ticks once.
+  if (state.mode === 'multi') coopPlayers(state, input);
+  else {
+  // --- player ---
+  if (p.alive && p.hp > 0) {
+    collectItems(state, p);
+    controlPlayer(state, p, input);
   } else if (p.hp <= 0 && p.alive) {
     p.alive = false;
     state.deathTimer = cfg.deathDelayTicks;
@@ -815,6 +931,8 @@ function step(state, input = {}) {
         spawnPlayer(state, false, input.move ? input.heading : undefined);
       }
     }
+  }
+
   }
 
   // --- enemies: spawn + AI (halted while frozen, rules §6) ---
@@ -841,8 +959,10 @@ function step(state, input = {}) {
   }
   state.effects = state.effects.filter(f => !f.dead);
 
+  if (state.mode === 'multi') coopDeathsAndResult(state);
+
   // --- level clear + bonus (rules §8/§9) ---
-  if (state.clearTimer > 0 && state.tick > state.clearSetTick) {
+  if ((state.mode === 'single' || state.phase === 'playing') && state.clearTimer > 0 && state.tick > state.clearSetTick) {
     state.clearTimer -= 1;
     if (state.clearTimer === 0 && !state.bonusApplied) {
       state.bonusApplied = true;

@@ -1,5 +1,13 @@
 # Keyboard input audit
 
+## Current co-op routing
+
+The table below describes the preserved SINGLE profile. MULTI has one latch per player: P1 WASD + Space/F, Q/E AIR; P2 arrows/numpad 8/4/2/6 + Enter/NumpadEnter/Num0/Backslash, Slash/NumpadDecimal AIR. Only P1 receives the KeyA/Backspace chatter signal. Each latch retains 30 ms direction qualification, 90 ms release grace and the paired-A guard. Heading changes immediately on keydown, including blocked cells and unfinished settling.
+
+Screen transitions fence held keys until release; Ready requires both players to confirm and release controls. Enter confirms menus and fires P2 only during play. Death/respawn fences only that actor. MULTI focus loss pauses and clears both latches; pause/HELP do not tick the world. Schema-2 logs identify run, mode, actor and life; independent trackers report visual headings. Automated tests cover these paths; real keyboard ghosting/rollover remains unverified.
+
+## Original single-player audit
+
 The two Max playtest exports were described in the bug reports. The raw
 exports are absent from the project, so the observations below are the
 reported observations. `reverse-engineering/right-space-input-trace.json`

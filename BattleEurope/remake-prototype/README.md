@@ -1,7 +1,6 @@
 # Battle Europe — HD remake prototype (web)
 
-Playable one-level HD prototype built on the VM from the decoded original
-data. Personal use only. Canvas design resolution **1600×1200** (Max's
+Playable single-player and local cooperative remake using all 20 decoded original maps. Personal use only. Canvas design resolution **1600×1200** (Max's
 chosen size), no external dependencies, works from `file://`.
 
 ## Run
@@ -20,8 +19,7 @@ default is the original divisor-2 rate **9.1 Hz**.
 
 ## Entry flow (fixed 17 Dec playtest)
 
-Fresh start never asks for a code: menu → FACTION → ALLIES/GERMAN →
-gameplay immediately. The original PAGE/LINE copy-protection gate is
+Fresh start never asks for a code: SINGLE/MULTI → NEW GAME → ALLIES/GERMAN. SINGLE starts immediately; MULTI waits for both players to ready and release controls. The original PAGE/LINE copy-protection gate is
 **off by default** (`CONFIG.copyProtection = false` in `js/logic.js`;
 set `true` to restore the once-per-run any-6-digits gate, Esc cancels
 it). PASSWORD is optional level-jump only (wrong code shows a message,
@@ -89,7 +87,7 @@ the current session's buffered entries in order.
 | Esc | Pause / back |
 | N | Toggle nearest (classic pixels) ↔ smooth upscale |
 
-Menu: arrows + Enter, or click. FACTION → ALLIES/GERMAN, PASSWORD
+Menu: arrows + Enter, or click. SINGLE/MULTI → NEW GAME or PASSWORD → ALLIES/GERMAN; HELP and EXIT are on the main menu. PASSWORD
 (try `50` = ALLIES level 1; first-match table, original collision bug
 kept for the codes included), EXIT.
 
@@ -273,9 +271,9 @@ deviation found was fixed. Summary by system:
 4. Airstrike rectangle exact offset by heading parity — Q8.
 5. Gate item exact visual/height toggle; implemented as wall
    blocking enemies/shells (cells are already wall tiles) — Q5.
-6. Upgrade armor growth grants the added HP capacity, keeping existing
-   damage; capped pickups do not heal. This is a remake correction,
-   not independently verified original DOS healing behavior.
+6. Upgrade increases restore full HP using the original 1/1/2/2/3 table;
+   capped tier-4 pickups count toward bonus but do not heal. Fresh binary
+   evidence is documented in `../UPGRADE-EVIDENCE.md`.
 7. Freeze: spawn/AI/fire-timers halt, shells + bomb fuses continue — Q11.
 8. HISCORE session-only (reset each run), not seeded from FAME — §9 Med.
 9. Item drop rejection sprite ranges are Med-confidence — Q7.
@@ -659,10 +657,9 @@ keeps the original sprite exclusions and four tries, and also rejects
 impassable cells and HQ cells. Four rejected attempts can still yield no
 drop; no flood-fill guarantee is made about isolated passable cells.
 
-Upgrade pickups previously changed `maxHp` without adding usable HP;
-respawn resets upgrades, so that armor capacity never helped. Armor
-growth now grants only the added capacity: HP limits by level remain
-1/1/2/2/3, existing damage stays, and capped pickups grant no healing.
+Upgrade pickups now match the original HP write: each actual tier increase
+restores full HP to the new maximum 1/1/2/2/3. At tier 4 the original
+branches around the HP write, so capped pickups grant no healing.
 Each upgrade still adds +5 to the eventual level-clear bonus, including
 at the cap. Level 4 uses type-2 shells. Other reward mechanics were
 verified rather than changed.
@@ -689,7 +686,7 @@ opening it from pause keeps the same run paused.
 | HQ gate | Block enemy tanks/shells at HQ perimeter for 450 ticks; not tank shield | Verified; countdown added |
 | Speed | Halve duration of new player steps for 450 ticks | Verified; countdown added |
 | Score +5 / +10 | Add score and update session high score | Verified; pickup feedback added |
-| Upgrade | Increase level through 4; added armor HP, stronger level-4 shots; +5/pickup at clear | Fixed usable armor; HP/level/feedback added |
+| Upgrade | Increase level through 4 and restore full HP; capped bonus only; stronger level-4 shots; +5/pickup at clear | Fixed to original healing branch; tier art, HP/level/feedback verified |
 
 `node tests/items.test.js` covers all eleven kinds through the actual
 pickup path and canvas HUD, expiry/refresh, simultaneous effects,
@@ -697,3 +694,50 @@ arrival/cancellation/continuous movement, damage, freeze, gate, speed,
 airstrike use, upgrade levels/cap, drop rotation/variant codes and lifetime.
 The flow suite covers HELP keyboard/mouse entry, icons/text and return
 to menu or the unchanged paused run.
+
+
+## Local co-op implementation
+
+See [player instructions](../README.md), [implementation specification](../TWO-PLAYER-RESEARCH.md), and [original tier evidence](../UPGRADE-EVIDENCE.md). Main menu SINGLE/MULTI/HELP/EXIT, per-mode NEW GAME/PASSWORD, independent input latches and Ready/release fences are implemented. P1 uses WASD + Space/F, Q/E AIR; P2 arrows/numpad 8/4/2/6 + Enter/NumpadEnter/Num0/Backslash, Slash/NumpadDecimal AIR. Pause HELP shows both profiles.
+
+Canonical `players[]` holds each actor's life, upgrade and buffs; single-player accessor aliases preserve existing callers. Three spare lives each, friendly fire off, shared score and three AIR per level. Respawn consumes only the dead actor's spare and retries blocked cells; 90 unfrozen ticks with no active actor and blocked paid replacements loses. Eliminated partners return with zero spares on level clear. Shared world systems tick once.
+
+Two independent HUD panels and a midpoint camera fit both active tanks. Safe camera padding is 112 canvas pixels, increased from the design's 96 after extracting taller tier art. Shells retain shooter/life identity so a respawn or partner's POW cannot alter orphan-shell damage. Separate solo/team scoreboards share the existing browser-local persistence.
+
+Art now selects each faction's actual tier 0–4 and heading (the previous fixed player art was tier 1). Reproduce assets and the sheet with `tools/extract_tank_tiers.py` and `tools/make_tier_sheet.py`, then build with `tools/make_single_file.py`. Run the tier exporter again after any full legacy asset extraction. The default builder refreshes both `../BattleEurope.html` and `../../docs/index.html`.
+
+Regression coverage includes both actors, all item types, life/respawn boundaries, key chatter and fences, all-map camera bounds, actual tier rendering, HELP/menu flows, and the self-contained builds. Browser automation uses controlled Canvas/DOM fixtures; physical keyboard rollover and native browser rendering still require a playtest. No gamepad, versus or online mode is included.
+
+
+## Shell visuals
+
+Approved art comes from `../SHELL-LEVELS-SPRITES.png`: damage 1 uses the small
+shell, damage 2 the fire ring, and damage 4 the POW comet. Transparent PNGs
+are 26×8, 38×12 and 54×18 canvas pixels. Each sprite is normalized along +X,
+then rotated onto the four isometric barrel axes. The renderer captures the
+visible tank muzzle at fire time, including unfinished movement, and compensates
+for each PNG’s measured head/tail axis. The tail stays behind the head. Selection
+mirrors existing damage rules, including shooter life and orphan POW expiry;
+movement, collision, damage and recoil logic are unchanged.
+
+Run `python3 tools/extract_shell_sprites.py` to crop/key/normalize the approved
+sheet and refresh the shell manifest (also rerun after full legacy asset
+extraction). Run `python3 tools/make_shell_comparison.py` for the
+[comparison](../SHELL-TYPE-COMPARISON.png) and
+[tank firing render](../TANK-FIRING-COMET.png), both PIL composites showing
+actual game scale in all four directions. `node tests/render.test.js` checks
+profile selection, RGBA PNG sizes, head anchors, actual canvas draw calls,
+rotation and co-op POW ownership/expiry, alongside existing motion/recoil checks.
+The default `tools/make_single_file.py` embeds these assets into both HTML
+builds; `tests/build.test.js` verifies all 736 embedded PNGs and co-op startup.
+
+
+The [alignment playtest fix](../SHELL-ALIGNMENT.md) documents 480 spawn/mid-flight
+samples covering every tier, faction, heading and damage while idle or moving.
+Worst raster head error fell from 64.404 to 0.207 canvas pixels; perpendicular
+barrel-axis error fell from 34.682 to 0.183 pixels. Native barrel-tip calibration
+is maintained in `extract_tank_tiers.py`; the head/core-axis calibration comes
+from the final PNG pixels in `extract_shell_sprites.py`. The preview tool now
+consumes actual renderer draw calls and asserts raster error bounds. Both HTML
+builds repeat the placement checks. Shell launch offsets and muzzle flashes
+share the same per-sprite muzzle. Logic is unchanged.

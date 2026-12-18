@@ -84,7 +84,7 @@ test('renderer uses shared classification + logic-cell depth', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'js', 'main.js'),
                                'utf8');
   assert.ok(main.includes('L.isTallTile'), 'main.js isTallTile');
-  assert.ok(main.includes('L.entityDepth(p)'), 'player logic depth');
+  assert.ok(main.includes('L.entityDepth(actor)'), 'player logic depth');
   assert.ok(main.includes('L.entityDepth(e)'), 'enemy logic depth');
   assert.ok(!main.includes('anchor > 19'), 'no anchor-only classification');
   assert.ok(!main.includes('pv.x + pv.y'), 'no interp player depth');

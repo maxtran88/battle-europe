@@ -205,7 +205,7 @@ test('airstrike reward is spendable and kills enemies ahead', () => {
   assert.equal(L.airstrike(g), true); assert.equal(g.airstrikes, 0); assert.equal(e.dead, true);
 });
 
-test('upgrade grants added armor HP, preserves damage, and counts capped pickups', () => {
+test('original upgrade fully heals only when tier increases; capped pickups retain bonus', () => {
   const b = boot(), g = b.g;
   for (let n = 1; n <= 6; n++) {
     item(g, 'upgrade'); b.logic.step(g); b.events(); b.render();
@@ -221,9 +221,10 @@ test('upgrade grants added armor HP, preserves damage, and counts capped pickups
   const damaged = fresh();
   damaged.upgrade = 3; damaged.player.maxHp = 2; damaged.player.hp = 1;
   item(damaged, 'upgrade'); L.step(damaged);
-  assert.equal(damaged.player.hp, 2, 'one existing damage remains after armor grows to three');
+  assert.equal(damaged.player.hp, 3, 'original upgrade restores full current HP');
+  damaged.player.hp = 1;
   item(damaged, 'upgrade'); L.step(damaged);
-  assert.equal(damaged.player.hp, 2, 'capped pickup does not heal old damage');
+  assert.equal(damaged.player.hp, 1, 'original capped pickup does not heal');
 });
 
 test('drop rotation, rejected cells, lifetime and all variant codes', () => {

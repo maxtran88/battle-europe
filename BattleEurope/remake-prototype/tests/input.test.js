@@ -344,12 +344,14 @@ function boot() {
     code, repeat: !!opts.repeat, timeStamp: opts.timeStamp ?? now,
     preventDefault: () => prevented.push(code) }));
   const key = (code, opts = {}) => {
+    const fromScreen=flow.screen;
     // Existing movement-phase fixtures start with an already-qualified press.
     if (flow.screen === 'playing' && !opts.repeat &&
         [...Object.values(DIR_KEY), ...Object.values(DIR_WASD)].includes(code)) {
       rawKey(code, { timeStamp: now - 30 });
       vm.runInContext('gameKeys.advance(performance.now())', sandbox);
     } else rawKey(code, opts);
+    if (!opts.repeat && (fromScreen !== 'playing' || code === 'Escape')) keyUp(code);
   };
   const keyUp = code => handlers.keyup.forEach(fn => fn({
     code, timeStamp: now, preventDefault: () => prevented.push(code),
@@ -365,13 +367,13 @@ function boot() {
     for (let i = 0; i < n * 4 + 10 && flow.game.tick < target; i++) frames(1);
     assert.strictEqual(flow.game.tick, target);
   }
-  function startAllies() { key('Enter'); key('Enter'); keyUp('Enter'); }
+  function startAllies() { key('Enter'); key('Enter'); key('Enter'); keyUp('Enter'); }
   return { flow, key, rawKey, keyUp, blur, click, frames, ticks, startAllies,
            playerDraw: () => playerDraw,
            entries: sandbox.window.__beLog,
            inputHint: () => inputHint,
            download: () => download,
-           resetGame: () => vm.runInContext('startGame(); acc = 0;', sandbox),
+           resetGame: () => vm.runInContext('rawDown.clear(); blockedUntilUp.clear(); startGame(); acc = 0;', sandbox),
            prevented, logic: sandbox.window.BE_LOGIC,
            desiredHeading: () => vm.runInContext('gameKeys.desiredHeading', sandbox),
            tickFloat: () => vm.runInContext('lastTickFloat', sandbox) };
@@ -683,8 +685,8 @@ test('main: keyboard HUD tracks navigation, editing and global shortcuts', () =>
   assert.equal(b.flow.menuSel, 0, 'menu navigation can repeat');
   b.frames(1, 16);
   assert.match(b.inputHint(), /Input KeyS/, 'repeat does not replace the last press');
-  b.key('ArrowDown');
-  b.key('Enter');
+  b.key('Enter'); // SINGLE
+  b.key('ArrowDown'); b.key('Enter'); // PASSWORD
   for (let i = 0; i < 10; i++) {
     b.key('Digit' + i);
     assert.equal(b.flow.password, String(i));
@@ -875,7 +877,7 @@ test('main: debug log captures input, heading, travel, firing and respawn, then 
   assert.equal(href, 'blob:debug-log');
   assert.equal(blob.type, 'application/json');
   const exported = JSON.parse(blob.parts.join(''));
-  assert.equal(exported.schemaVersion, 1);
+  assert.equal(exported.schemaVersion, 2);
   assert.equal(exported.current.header.build, 'test-build');
   assert.equal(exported.current.header.userAgent, 'test-browser');
   assert.ok(Date.parse(exported.current.header.startedAt) > 0);
@@ -1146,19 +1148,20 @@ test('main: menu WASD/arrows navigate, Enter/Space confirm', () => {
   b.key('ArrowDown'); assert.strictEqual(b.flow.menuSel, 2);
   b.key('KeyW'); assert.strictEqual(b.flow.menuSel, 1);
   b.key('ArrowUp'); assert.strictEqual(b.flow.menuSel, 0);
+  b.key('Space'); assert.strictEqual(b.flow.screen, 'mode');
   b.key('Space'); assert.strictEqual(b.flow.screen, 'faction');
   b.keyUp('Space');
   b.key('KeyD'); assert.strictEqual(b.flow.factionSel, 1);
   b.key('ArrowLeft'); assert.strictEqual(b.flow.factionSel, 0);
   b.key('KeyA'); assert.strictEqual(b.flow.factionSel, 0);
   b.key('ArrowRight'); assert.strictEqual(b.flow.factionSel, 1);
-  b.key('Escape'); assert.strictEqual(b.flow.screen, 'menu');
+  b.key('Escape'); assert.strictEqual(b.flow.screen, 'mode');
 });
 
 test('main: Space confirming faction does not leak into fire', () => {
   const b = boot();
-  b.key('Space'); b.keyUp('Space');       // FACTION
-  b.key('Space');                          // ALLIES, keep holding Space
+  b.key('Space'); b.key('Space'); // SINGLE -> NEW GAME -> FACTION
+  b.rawKey('Space');                       // ALLIES, keep holding Space
   assert.strictEqual(b.flow.screen, 'playing');
   b.ticks(6);
   assert.strictEqual(b.flow.game.shells.length, 0);
@@ -1206,9 +1209,9 @@ test('main: N toggles once per press, repeat ignored', () => {
 
 test('main: repeat Enter/Space/Esc do not skip screens', () => {
   const b = boot();
-  b.key('Enter'); assert.strictEqual(b.flow.screen, 'faction');
+  b.key('Enter'); assert.strictEqual(b.flow.screen, 'mode');
   b.key('Enter', { repeat: true });
-  assert.strictEqual(b.flow.screen, 'faction'); // not started by repeat
+  assert.strictEqual(b.flow.screen, 'mode'); // not started by repeat
   b.key('Escape'); assert.strictEqual(b.flow.screen, 'menu');
   b.key('Escape', { repeat: true });
   assert.strictEqual(b.flow.screen, 'menu');    // not exit by repeat
@@ -1222,6 +1225,8 @@ test('main: Esc pause/resume, WASD nav, A/D toggle, repeat safe', () => {
   b.keyUp('ArrowRight');
   b.key('KeyS'); assert.strictEqual(b.flow.pauseSel, 1);
   b.key('ArrowUp'); assert.strictEqual(b.flow.pauseSel, 0);
+  b.key('ArrowDown'); b.key('ArrowDown'); // MUSIC after RESUME and HELP
+  assert.strictEqual(b.flow.pauseSel,2);
   const music = b.flow.musicOn;
   b.key('KeyD'); assert.strictEqual(b.flow.musicOn, !music);
   b.key('KeyD', { repeat: true });
@@ -1237,12 +1242,12 @@ test('main: Esc pause/resume, WASD nav, A/D toggle, repeat safe', () => {
 
 test('main: password digits/backspace/pad-nav/Space-pad/Esc', () => {
   const b = boot();
-  b.key('ArrowDown'); b.key('Enter');
+  b.key('Enter'); b.key('ArrowDown'); b.key('Enter');
   assert.strictEqual(b.flow.screen, 'password');
   b.key('Digit5'); b.key('Digit0'); b.key('Digit9');
   assert.strictEqual(b.flow.password, '509');
   b.key('Backspace'); assert.strictEqual(b.flow.password, '50');
-  b.key('Escape'); assert.strictEqual(b.flow.screen, 'menu');
+  b.key('Escape'); assert.strictEqual(b.flow.screen, 'mode');
   b.key('Enter');                             // PASSWORD selection is retained
   assert.strictEqual(b.flow.screen, 'password');
   b.key('KeyW'); b.key('ArrowLeft');            // pad focus moves

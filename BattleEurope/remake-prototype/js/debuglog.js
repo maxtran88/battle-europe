@@ -2,7 +2,7 @@
 const BE_DEBUG = (() => {
   const CURRENT = 'be-log-current';
   const PREVIOUS = 'be-log-previous';
-  const VERSION = 1;
+  const VERSION = 2;
 
   function createLog({ clock, storage, header, capacity = 5000, interval = 2000 }) {
     const buffer = new Array(capacity);
@@ -72,8 +72,7 @@ const BE_DEBUG = (() => {
   function trackPlayer(log, logic) {
     let player, desired, heading, visual, start, duration, end, x, y, arrived;
 
-    return (game, desiredHeading, tickFloat, levelStart = false) => {
-      const p = game.player;
+    return (game, desiredHeading, tickFloat, levelStart = false, p = game.player) => {
       const replaced = p !== player;
       const moveChanged = replaced || p.moveStartTick !== start || p.moveDurTicks !== duration;
       const arrival = !replaced && !arrived && tickFloat >= end;
@@ -83,6 +82,7 @@ const BE_DEBUG = (() => {
 
       if (arrival || moveChanged || headingChanged) {
         const info = {
+          playerId: p.id, lifeId: p.lifeId, mode: game.mode,
           level: game.level, tick: game.tick, tickFloat: +tickFloat.toFixed(4),
           desiredHeading, heading: p.heading, visualHeading: visible,
           x: p.x, y: p.y,

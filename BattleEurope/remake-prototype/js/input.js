@@ -5,7 +5,15 @@ const BE_INPUT = (() => {
   const FIRE_CODES = ['Space', 'ControlLeft', 'ControlRight'];
   const AIR_CODES = ['AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight', 'KeyX'];
 
-  function createInputLatch(fireNow = () => false) {
+  const SOLO = { DIR_CODES, FIRE_CODES, AIR_CODES };
+  const MULTI = [
+    { DIR_CODES: {KeyW:2,KeyA:1,KeyS:0,KeyD:3}, FIRE_CODES:['Space','KeyF'], AIR_CODES:['KeyQ','KeyE'] },
+    { DIR_CODES: {ArrowUp:2,ArrowLeft:1,ArrowDown:0,ArrowRight:3,Numpad8:2,Numpad4:1,Numpad2:0,Numpad6:3},
+      FIRE_CODES:['Enter','NumpadEnter','Numpad0','Backslash'], AIR_CODES:['Slash','NumpadDecimal'] },
+  ];
+
+  function createInputLatch(fireNow = () => false, bindings = SOLO) {
+    const { DIR_CODES, FIRE_CODES, AIR_CODES } = bindings;
     const held = new Set();
     let latest = null, directionPressed = false, resumed = false;
     let firePressed = false, airPresses = 0;
@@ -69,7 +77,8 @@ const BE_INPUT = (() => {
   }
   const TAP_MS = 30, RELEASE_MS = 90, REMAP_WINDOW_MS = 25, REMAP_HOLD_MS = 100;
 
-  function qualifyDirections(actions, face) {
+  function qualifyDirections(actions, face, bindings = SOLO) {
+    const { DIR_CODES } = bindings;
     const held = new Map();
     let lastBackspace = -Infinity;
     let active = null, tap = null, pressed = false, resumed = false;
@@ -179,6 +188,6 @@ const BE_INPUT = (() => {
     };
   }
 
-  return { DIR_CODES, FIRE_CODES, AIR_CODES, createInputLatch, qualifyDirections };
+  return { DIR_CODES, FIRE_CODES, AIR_CODES, SOLO, MULTI, createInputLatch, qualifyDirections };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = BE_INPUT;

@@ -34,6 +34,10 @@ function loadImages(done) {
 let screen = 'menu'; // menu|help|faction|password|europe|copyprot|playing|paused|won|lost|top10|exit
 let menuSel = 0, factionSel = 0, faction = 'allies';
 let helpReturn = 'menu';
+let selectedMode = 'single', modeMenuSel = 0, ready = [false,false], readyOrigin = 'faction';
+let releasedFrames = 0, pageFocused = true, runId = 0;
+const rawDown = new Set(), blockedUntilUp = new Set();
+let playerInputs = [], playerTrackers = [];
 let password = '', passwordMsg = '';
 let level = 0, carry = null, pauseSel = 0;
 let musicOn = true, soundOn = true;
@@ -47,39 +51,54 @@ let screenSince = performance.now(), lastScreen = screen;
 let mouseX = -1, mouseY = -1;
 let cam = null;   // smoothed camera {x,y} in iso px
 const recoils = new Map(); // per-tank render effects
+const shellOrigins = new WeakMap(); // muzzle captured at fire time, independent of later tank changes
 const ITEM_LABELS = { '1up': 'Extra life', bomb: 'Diamond bomb', fire: 'Airstrike +1',
   time: 'Freeze', pow: 'Power', shield: 'Shield', gate: 'HQ gate',
   speed: 'Speed', score5: 'Score +5', score10: 'Score +10', upgrade: 'Upgrade' };
 let pickupNotice = null;
-function fireOnKeyDown() {
-  const shot = L.firePlayer(game);
+function fireOnKeyDown(slot = 0) {
+  const shot = L.firePlayer(game, game.players[slot]);
   if (!shot) return false;
   playEvents([shot]);
   return true;
 }
-
 function playEvents(events) {
   for (const e of events) {
-    if (e.kind === 'moveBlocked') {
-      const { kind, ...detail } = e;
-      debugLog.add(kind, { ...detail, level: game.level, tick: game.tick,
-                           desiredHeading: gameKeys.desiredHeading });
-    } else if (e.kind === 'item')
-      pickupNotice = { player: game.player, label: ITEM_LABELS[e.item], until: performance.now() + 2000 };
-    else if (e.kind === 'fire')
-      debugLog.add('fire', { level: game.level, tick: game.tick, owner: e.owner, heading: e.heading,
-                             x: e.x, y: e.y, shellType: e.type });
+    const slot = game?.players.findIndex(p=>p.id===e.playerId);
+    const controls = playerInputs[slot];
+    if (e.kind === 'death' || e.kind === 'respawn') fencePlayer(slot);
+    if (e.kind === 'item' || e.kind === 'noAirstrike') {
+      const notice = { player: game.players[slot], label: e.kind === 'item' ?
+        'Picked up: ' + ITEM_LABELS[e.item] : 'No airstrikes', until: performance.now()+2000 };
+      if (controls) controls.notice = notice;
+      if (game.mode === 'single') pickupNotice = {...notice,label:ITEM_LABELS[e.item]};
+    }
+    if (['moveBlocked','fire','item','playerHit','death','respawnWait','noAirstrike','airstrike','hq'].includes(e.kind)) {
+      const {kind,ent,type,...detail}=e;
+      debugLog.add(kind,{...detail,level:game.level,tick:game.tick,
+        ...(kind==='fire'?{shellType:type}:{}), desiredHeading:controls?.keys.desiredHeading ?? null});
+    }
   }
-  registerRecoils(events);
-  registerCollapses(events);
-  sfx(events);
+  registerRecoils(events); registerCollapses(events); sfx(events);
 }
 
 function registerRecoils(events) {
   const now = performance.now();
   for (const e of events)
-    if (e.kind === 'fire' && e.ent)
-      recoils.set(e.ent, { start: now, heading: e.heading, type: e.type });
+    if (e.kind === 'fire' && e.ent) {
+      const muzzle = tankMuzzle(e.ent, e.heading, e.owner);
+      recoils.set(e.ent, { start: now, heading: e.heading, type: e.type, muzzle });
+      const sh = game.shells.find(s => s.spawnTick === game.tick && s.owner === e.owner &&
+        s.shooterId === e.playerId && s.lifeId === e.lifeId && s.ox === e.x && s.oy === e.y);
+      if (sh) {
+        const v = L.interpPos(e.ent, game.tick + acc * tickHz);
+        const [sx, sy] = iso(v.x, v.y), [ox, oy] = iso(e.x, e.y);
+        const [ux, uy] = SCREEN_DIR[e.heading];
+        // Replace the generic logic muzzle with the displayed sprite's muzzle once, at launch.
+        shellOrigins.set(sh, { x: sx - ox + muzzle.x - ux * STEP_X * L.MUZZLE_CELLS,
+          y: sy - oy + muzzle.y - uy * STEP_X * L.MUZZLE_CELLS });
+      }
+    }
 }
 const collapses = new Map(); // "x,y" -> {fromMeta, start} render-only
 function registerCollapses(events) {
@@ -92,8 +111,42 @@ function registerCollapses(events) {
                                          start: now });
     }
 }
-const inputLatch = BE_INPUT.createInputLatch(fireOnKeyDown);
-const gameKeys = BE_INPUT.qualifyDirections(inputLatch, faceInputHeading);
+let gameKeys = BE_INPUT.qualifyDirections(BE_INPUT.createInputLatch(fireOnKeyDown), faceInputHeading);
+function bindingProfile(slot, mode = selectedMode) { return mode === 'multi' ? BE_INPUT.MULTI[slot] : BE_INPUT.SOLO; }
+function keyOwner(code, mode = selectedMode) {
+  if (code === 'Backspace') return 0;
+  for (let slot=0;slot<(mode==='multi'?2:1);slot++) {
+    const p=bindingProfile(slot,mode);
+    if (Object.hasOwn(p.DIR_CODES,code)||p.FIRE_CODES.includes(code)||p.AIR_CODES.includes(code)) return slot;
+  }
+  return -1;
+}
+function configureInputs() {
+  playerInputs=game.players.map((p,slot)=>{
+    const profile=bindingProfile(slot,game.mode);
+    const keys=BE_INPUT.qualifyDirections(BE_INPUT.createInputLatch(()=>fireOnKeyDown(slot),profile),
+      (h,preview)=>faceInputHeading(h,preview,slot),profile);
+    return {keys,profile,previewOrigin:null,lastKey:null,lastKeyAt:0,notice:null};
+  });
+  gameKeys=playerInputs[0].keys;
+  playerTrackers=game.players.map(()=>BE_DEBUG.trackPlayer(debugLog,L));
+}
+function fencePlayer(slot) {
+  const controls=playerInputs[slot]; if (!controls) return;
+  controls.keys.clear(); controls.previewOrigin=null;
+  for (const code of rawDown) if (keyOwner(code,game.mode)===slot) blockedUntilUp.add(code);
+  const p=game.players[slot];p.stepRequested=p.queuedFire=false;
+}
+function clearGameKeys() { for(let slot=0;slot<playerInputs.length;slot++) fencePlayer(slot); }
+function changeScreen(next) {
+  clearGameKeys();
+  for(const code of rawDown) blockedUntilUp.add(code);
+  if(next==='ready'){ready=[false,false];releasedFrames=0;}
+  screen=next;
+}
+function trackPlayers(tickFloat,levelStart=false) {
+  game.players.forEach((p,i)=>{if(p.alive)playerTrackers[i](game,playerInputs[i].keys.desiredHeading,tickFloat,levelStart,p);});
+}
 const debugLog = BE_DEBUG.createLog({
   clock: () => performance.now(),
   storage: () => window.localStorage,
@@ -101,10 +154,15 @@ const debugLog = BE_DEBUG.createLog({
     startedAt: new Date().toISOString(),
     build: window.BE_BUILD || 'source',
     userAgent: window.navigator?.userAgent || '',
-    tickHz,
+    tickHz, schemaVersion:2, controlProfiles:['single','multi-p1','multi-p2'],
   },
 });
-const trackPlayer = BE_DEBUG.trackPlayer(debugLog, L);
+const addLog=debugLog.add;
+debugLog.add=(type,fields={})=>{
+  const inRun=game&&(['playing','paused','won','lost','europe','campaignWon','top10','copyprot'].includes(screen)||
+    (screen==='help'&&helpReturn==='paused'));
+  addLog(type,{runId:inRun?runId:null,mode:inRun?game.mode:selectedMode,...fields});
+};
 window.__beLog = debugLog.entries;
 addEventListener('pagehide', () => debugLog.flush(true));
 document.addEventListener?.('visibilitychange', () => {
@@ -136,200 +194,158 @@ function sfx(events) {
   }
 }
 
+function loadTop10() {
+  try { top10=JSON.parse(localStorage.getItem(selectedMode==='multi'?'be-top10-multi':'be-top10'))||null; } catch { top10=null; }
+  if(!top10)top10=selectedMode==='multi'?Array.from({length:10},()=>({name:'----------',score:0})):L.TOP10_SEED.map(e=>({...e}));
+}
 function startGame() {
-  // Fresh run / passcode start: score 0, lives 3, upgrade 0 (rules §3).
-  game = L.createGame(DATA, { faction, level, config: { tickHz },
-                              seed: (Math.random() * 1e9) | 0 });
-  cam = null; recoils.clear(); collapses.clear(); gameKeys.clear();
-  screen = 'playing';
-  trackPlayer(game, null, game.tick, true);
+  clearGameKeys(); loadTop10();
+  const seed=((Math.random()*1e9)|0)||1993;
+  game=L.createGame(DATA,{mode:selectedMode,faction,level,config:{tickHz},seed});
+  runId++;cam=null;coopView=null;worldBounds=null;acc=0;lastTickFloat=0;
+  recoils.clear();collapses.clear();configureInputs();changeScreen('playing');
+  debugLog.add('runStart',{runId,mode:game.mode,playerIds:game.players.map(p=>p.id),faction,level,mapIndex:game.mapIndex,seed});
+  trackPlayers(game.tick,true);
 }
 function startNextLevel() {
-  game = L.nextLevel(DATA, game, { seed: (Math.random() * 1e9) | 0 });
-  level = game.level;
-  cam = null; recoils.clear(); collapses.clear(); gameKeys.clear();
-  screen = 'playing';
-  trackPlayer(game, null, game.tick, true);
+  clearGameKeys();game=L.nextLevel(DATA,game,{seed:((Math.random()*1e9)|0)||1993});level=game.level;
+  cam=null;coopView=null;worldBounds=null;acc=0;lastTickFloat=0;
+  recoils.clear();collapses.clear();configureInputs();changeScreen('playing');trackPlayers(game.tick,true);
+}
+function launchGame(origin) {
+  if(selectedMode==='multi'){readyOrigin=origin;changeScreen('ready');} else startGame();
 }
 function europeScreen(next) {
   // Europe-map interstitial between levels: DISPLAYS the next level's
   // passcode as info only — Enter/click/Esc starts, never type it.
   // Fresh starts skip this screen entirely (factionPick -> startGame).
   carry = next;
-  screen = 'europe';
+  changeScreen('europe');
 }
 function europeContinue() {
   if (L.CONFIG.copyProtection && !copyProtDone) {
     copyPage = 1 + Math.floor(Math.random() * 24);
     copyLine = 1 + Math.floor(Math.random() * 40);
-    copyInput = ''; copySel = 11; screen = 'copyprot';
+    copyInput = ''; copySel = 11; changeScreen('copyprot');
   } else if (carry) { const f = carry; carry = null; f(); }
-  else screen = 'menu';
+  else changeScreen('menu');
 }
 
-let previewOrigin = null;
 let showLastInput = true, lastKey = null, lastKeyAt = 0;
-
-function faceInputHeading(heading, preview) {
-  const p = game.player;
-  const tickFloat = game.tick + acc * tickHz;
-  if (p.alive && p.hp > 0) {
-    if (preview) {
-      if (previewOrigin?.player !== p) previewOrigin = { player: p, heading: p.heading };
-      if (heading !== p.heading) recoils.delete(p);
-      p.heading = heading;
-    } else {
-      if (previewOrigin?.player === p) p.heading = previewOrigin.heading;
-      previewOrigin = null;
-      if (heading !== null) {
-        if (heading !== p.heading) recoils.delete(p);
-        L.facePlayer(game, heading, tickFloat);
-      }
+function faceInputHeading(heading, preview, slot=0) {
+  const p=game?.players[slot], controls=playerInputs[slot];
+  if(!p||!controls)return;
+  const tickFloat=game.tick+acc*tickHz;
+  if(p.alive&&p.hp>0){
+    if(preview){
+      if(controls.previewOrigin?.player!==p)controls.previewOrigin={player:p,heading:p.heading};
+      if(heading!==p.heading)recoils.delete(p);p.heading=heading;
+    }else{
+      if(controls.previewOrigin?.player===p)p.heading=controls.previewOrigin.heading;
+      controls.previewOrigin=null;
+      if(heading!==null){if(heading!==p.heading)recoils.delete(p);L.facePlayer(game,heading,tickFloat,p);}
     }
   }
-  trackPlayer(game, gameKeys.desiredHeading, tickFloat);
+  playerTrackers[slot]?.(game,controls.keys.desiredHeading,tickFloat,false,p);
 }
-
-addEventListener('keydown', e => {
-  debugLog.add('keydown', { code: e.code, repeat: !!e.repeat, screen, tick: game?.tick });
-  if (!e.repeat) {
-    lastKey = e.code;
-    lastKeyAt = performance.now();
-  }
-  if (e.code === 'F9') {
-    e.preventDefault();
-    if (!e.repeat) {
-      debugLog.flush(true);
-      BE_DEBUG.download(debugLog.exportData(), document, URL, setTimeout);
-    }
-    return;
-  }
-  // Arrows/Space scroll the page; Alt opens browser menus (Windows);
-  // Ctrl is a fire key. All are game keys: never let browser act.
-  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
-       'AltLeft', 'AltRight', 'ControlLeft', 'ControlRight']
-      .includes(e.code))
-    e.preventDefault();
-  if (e.code === 'F8') {
-    e.preventDefault();
-    if (!e.repeat) showLastInput = !showLastInput;
-    return;
-  }
-  if (screen === 'playing') {
-    if (e.code === 'Backspace') e.preventDefault();
-    gameKeys.keyDown(e.code, e.repeat, e.timeStamp ?? performance.now());
-  }
-  // Key repeat: held state/latch already covers gameplay; confirm,
-  // Esc, N-toggle and pause toggles must fire once per physical press
-  // (holding N or A/D in pause used to flip state repeatedly).
-  if (e.repeat && ['Space', 'Enter', 'Escape', 'KeyN'].includes(e.code))
-    return;
-  if (e.repeat && screen === 'paused' &&
-      ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD'].includes(e.code))
-    return;
-  if (e.code === 'KeyN') smooth = !smooth;
-  if (screen === 'menu') {
-    if (e.code === 'ArrowUp' || e.code === 'KeyW') menuSel = (menuSel + MENU_ITEMS.length - 1) % MENU_ITEMS.length;
-    if (e.code === 'ArrowDown' || e.code === 'KeyS') menuSel = (menuSel + 1) % MENU_ITEMS.length;
-    if (e.code === 'Enter' || e.code === 'Space') menuPick();
-    if (e.code === 'Escape') screen = 'exit';
-  } else if (screen === 'help') {
-    if (['Escape', 'Enter', 'Space', 'Backspace'].includes(e.code)) {
-      e.preventDefault(); screen = helpReturn;
-    }
-  } else if (screen === 'faction') {
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA') factionSel = 0;
-    if (e.code === 'ArrowRight' || e.code === 'KeyD') factionSel = 1;
-    if (e.code === 'Enter' || e.code === 'Space') factionPick();
-    if (e.code === 'Escape') screen = 'menu';
-  } else if (screen === 'password') {
-    if (/^Digit\d$/.test(e.code) && password.length < 4)
-      password += e.code.slice(5);
-    if (e.code === 'Backspace') password = password.slice(0, -1);
-    if (e.code === 'Escape') { screen = 'menu'; password = ''; }
-    passwordSel = padNav(passwordSel, e.code);
-    if (e.code === 'Space') padPress('password', PAD_KEYS[passwordSel]);
-    if (e.code === 'Enter') submitPassword();
-  } else if (screen === 'europe' &&
-             ['Enter', 'Space', 'Escape'].includes(e.code)) {
-    europeContinue();
-  } else if (screen === 'copyprot') {
-    if (e.code === 'Escape') { carry = null; copyInput = ''; screen = 'menu'; }
-    // Neutered in original build: any 6 digits pass, once per run (§1).
-    if (/^Digit\d$/.test(e.code) && copyInput.length < 6)
-      copyInput += e.code.slice(5);
-    if (e.code === 'Backspace') copyInput = copyInput.slice(0, -1);
-    copySel = padNav(copySel, e.code);
-    if (e.code === 'Space') padPress('copyprot', PAD_KEYS[copySel]);
-    if (e.code === 'Enter') submitCopyProt();
-  } else if (screen === 'playing' && e.code === 'Escape') {
-    screen = 'paused'; pauseSel = 0;
-    gameKeys.clear(); // resume needs a fresh press, no stuck keys
-    if (game) {
-      game.player.stepRequested = false;
-      game.player.queuedFire = false;
-      trackPlayer(game, null, game.tick + acc * tickHz);
-    }
-  } else if (screen === 'paused') {
-    // HELP returns here without advancing the simulation.
-    if (e.code === 'ArrowUp' || e.code === 'KeyW')
-      pauseSel = (pauseSel + 3) % 4;
-    if (e.code === 'ArrowDown' || e.code === 'KeyS')
-      pauseSel = (pauseSel + 1) % 4;
-    if (e.code === 'Escape') screen = 'playing';
-    if (['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD'].includes(e.code)) {
-      if (pauseSel === 0) musicOn = !musicOn;
-      else if (pauseSel === 1) soundOn = !soundOn;
-    }
-    if (e.code === 'Enter' || e.code === 'Space') pausePick();
-  } else if (screen === 'won' && (e.code === 'Enter' || e.code === 'Space')) {
-    level = game.level + 1;
-    europeScreen(startNextLevel);
-  } else if (screen === 'won' && e.code === 'Escape') {
-    screen = 'menu';
-  } else if ((screen === 'lost' || screen === 'campaignWon') &&
-             (e.code === 'Enter' || e.code === 'Space')) {
-    nameInput = ''; screen = 'top10';
-  } else if ((screen === 'lost' || screen === 'campaignWon') &&
-             e.code === 'Escape') {
-    screen = 'menu';
-  } else if (screen === 'top10') {
-    if (e.code === 'Escape') { screen = 'menu'; }
-    if (/^Key[A-Z]$/.test(e.code) && nameInput.length < 10)
-      nameInput += e.code.slice(3);
-    else if (/^Digit\d$/.test(e.code) && nameInput.length < 10)
-      nameInput += e.code.slice(5);
-    else if (e.code === 'Period' && nameInput.length < 10) nameInput += '.';
-    else if (e.code === 'Space' && nameInput.length < 10) nameInput += ' ';
-    else if (e.code === 'Backspace') nameInput = nameInput.slice(0, -1);
-    else if (e.code === 'Enter') {
-      if (game && L.qualifiesTop10(top10, game.score)) {
-        top10 = L.insertTop10(top10, nameInput || 'PLAYER', game.score);
-        try { localStorage.setItem('be-top10', JSON.stringify(top10)); }
-        catch (err) {}
-      }
-      screen = 'menu';
-    }
-  } else if (screen === 'exit' &&
-             (e.code === 'Enter' || e.code === 'Escape')) screen = 'menu';
+function openHelp(origin){helpReturn=origin;changeScreen('help');}
+function readyBack(){changeScreen(readyOrigin);}
+function pauseGame(){pauseSel=0;changeScreen('paused');if(game)trackPlayers(game.tick+acc*tickHz);}
+function loseFocus(){
+  debugLog.add('blur',{screen,tick:game?.tick});pageFocused=false;
+  if(screen==='playing'&&game.mode==='multi')pauseGame();else clearGameKeys();
+  rawDown.clear();blockedUntilUp.clear();
+  if(screen==='ready'){ready=[false,false];releasedFrames=0;}
+}
+addEventListener('blur',loseFocus);
+addEventListener('focus',()=>{pageFocused=true;});
+document.addEventListener?.('visibilitychange',()=>{
+  if(document.hidden)loseFocus();else pageFocused=document.hasFocus?.()??true;
 });
-addEventListener('keyup', e => {
-  debugLog.add('keyup', { code: e.code, repeat: !!e.repeat, screen, tick: game?.tick });
-  if (screen === 'playing') {
-    if (e.code === 'Backspace') {
-      e.preventDefault();
-      return;
-    }
-    gameKeys.keyUp(e.code, e.timeStamp ?? performance.now());
-    trackPlayer(game, gameKeys.desiredHeading, game.tick + acc * tickHz);
+addEventListener('keydown',e=>{
+  const code=e.code==='NumpadEnter'&&screen!=='playing'&&screen!=='ready'?'Enter':e.code;
+  const slot=keyOwner(e.code,screen==='playing'?game.mode:selectedMode);
+  debugLog.add('keydown',{code:e.code,repeat:!!e.repeat,screen,tick:game?.tick,
+    playerId:['playing','ready'].includes(screen)&&slot>=0?'p'+(slot+1):null,quarantined:blockedUntilUp.has(e.code)});
+  rawDown.add(e.code);
+  if(!e.repeat){lastKey=e.code;lastKeyAt=performance.now();if(['playing','ready'].includes(screen)&&playerInputs[slot]){
+    playerInputs[slot].lastKey=e.code;playerInputs[slot].lastKeyAt=performance.now();}}
+  if(code==='F9'){e.preventDefault();if(!e.repeat){debugLog.flush(true);BE_DEBUG.download(debugLog.exportData(),document,URL,setTimeout);}return;}
+  if(code==='F8'){e.preventDefault();if(!e.repeat)showLastInput=!showLastInput;return;}
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space','Enter','AltLeft','AltRight','ControlLeft','ControlRight'].includes(code)||
+    (screen==='playing'&&code==='Backspace'))e.preventDefault();
+  if(blockedUntilUp.has(e.code))return;
+  if(selectedMode==='multi'&&(e.ctrlKey||e.metaKey||e.altKey))return;
+  if(screen==='playing'){
+    if(slot>=0&&game.players[slot]?.alive&&game.players[slot].hp>0)
+      playerInputs[slot].keys.keyDown(e.code,e.repeat,e.timeStamp??performance.now());
+    if(code==='Escape'&&!e.repeat)pauseGame();
+    if(code==='KeyN'&&!e.repeat)smooth=!smooth;
+    return;
   }
+  if(e.repeat&&['Space','Enter','Escape','KeyN'].includes(code))return;
+  if(code==='KeyN'&&!e.repeat)smooth=!smooth;
+  const up=code==='ArrowUp'||code==='KeyW', down=code==='ArrowDown'||code==='KeyS';
+  const confirm=code==='Enter'||code==='Space';
+  if(screen==='menu'){
+    if(up)menuSel=(menuSel+3)%4;if(down)menuSel=(menuSel+1)%4;
+    if(confirm)menuPick();if(code==='Escape')changeScreen('exit');
+  }else if(screen==='mode'){
+    if(up)modeMenuSel=(modeMenuSel+2)%3;if(down)modeMenuSel=(modeMenuSel+1)%3;
+    if(confirm)modePick();if(code==='Escape')changeScreen('menu');
+  }else if(screen==='faction'){
+    if(code==='ArrowLeft'||code==='KeyA')factionSel=0;
+    if(code==='ArrowRight'||code==='KeyD')factionSel=1;
+    if(confirm)factionPick();if(code==='Escape')changeScreen('mode');
+  }else if(screen==='password'){
+    if(/^Digit\d$/.test(code)&&password.length<4)password+=code.slice(5);
+    if(code==='Backspace')password=password.slice(0,-1);
+    if(code==='Escape')changeScreen('mode');
+    passwordSel=padNav(passwordSel,code);
+    if(code==='Space')padPress('password',PAD_KEYS[passwordSel]);
+    if(code==='Enter')submitPassword();
+  }else if(screen==='ready'){
+    if(!e.repeat&&slot>=0&&bindingProfile(slot,'multi').FIRE_CODES.includes(e.code))ready[slot]=true;
+    if(code==='KeyH'&&!e.repeat)openHelp('ready');if(code==='Escape')readyBack();
+  }else if(screen==='help'){
+    if(['Escape','Enter','Space','Backspace'].includes(code)){e.preventDefault();changeScreen(helpReturn);}
+  }else if(screen==='paused'){
+    if(up)pauseSel=(pauseSel+4)%5;if(down)pauseSel=(pauseSel+1)%5;
+    if(code==='Escape')changeScreen('playing');
+    if(confirm)pausePick();
+    if(!e.repeat&&['ArrowLeft','ArrowRight','KeyA','KeyD'].includes(code)){
+      if(pauseSel===2)musicOn=!musicOn;if(pauseSel===3)soundOn=!soundOn;}
+  }else if(screen==='europe'&&['Enter','Space','Escape'].includes(code))europeContinue();
+  else if(screen==='copyprot'){
+    if(code==='Escape'){carry=null;copyInput='';changeScreen('menu');}
+    if(/^Digit\d$/.test(code)&&copyInput.length<6)copyInput+=code.slice(5);
+    if(code==='Backspace')copyInput=copyInput.slice(0,-1);
+    copySel=padNav(copySel,code);if(code==='Space')padPress('copyprot',PAD_KEYS[copySel]);if(code==='Enter')submitCopyProt();
+  }else if(screen==='won'){
+    if(confirm){level=game.level+1;europeScreen(startNextLevel);}if(code==='Escape')changeScreen('menu');
+  }else if(screen==='lost'||screen==='campaignWon'){
+    if(confirm){nameInput='';changeScreen('top10');}if(code==='Escape')changeScreen('menu');
+  }else if(screen==='top10'){
+    if(code==='Escape')changeScreen('menu');
+    if(/^Key[A-Z]$/.test(code)&&nameInput.length<10)nameInput+=code.slice(3);
+    else if(/^Digit\d$/.test(code)&&nameInput.length<10)nameInput+=code.slice(5);
+    else if(code==='Period'&&nameInput.length<10)nameInput+='.';
+    else if(code==='Space'&&nameInput.length<10)nameInput+=' ';
+    else if(code==='Backspace')nameInput=nameInput.slice(0,-1);
+    else if(code==='Enter'){
+      if(game&&L.qualifiesTop10(top10,game.score)){
+        top10=L.insertTop10(top10,nameInput||(game.mode==='multi'?'TEAM':'PLAYER'),game.score);
+        try{localStorage.setItem(game.mode==='multi'?'be-top10-multi':'be-top10',JSON.stringify(top10));}catch{}
+      }changeScreen('menu');
+    }
+  }else if(screen==='exit'&&['Enter','Escape'].includes(code))changeScreen('menu');
 });
-addEventListener('blur', () => {
-  debugLog.add('blur', { screen, tick: game?.tick });
-  gameKeys.clear();
-  if (game) {
-    game.player.stepRequested = false;
-    trackPlayer(game, null, game.tick + acc * tickHz);
+addEventListener('keyup',e=>{
+  const slot=keyOwner(e.code,screen==='playing'?game.mode:selectedMode);
+  debugLog.add('keyup',{code:e.code,screen,tick:game?.tick,playerId:['playing','ready'].includes(screen)&&slot>=0?'p'+(slot+1):null,quarantined:blockedUntilUp.has(e.code)});
+  rawDown.delete(e.code);if(blockedUntilUp.delete(e.code))return;
+  if(screen==='playing'&&slot>=0&&e.code!=='Backspace'){
+    playerInputs[slot].keys.keyUp(e.code,e.timeStamp??performance.now());trackPlayers(game.tick+acc*tickHz);
   }
 });
 /* ---- modern menu UI: layouts shared by drawing + mouse hit-tests ---- */
@@ -348,7 +364,7 @@ function padLayout(cx, top) {
     y: top + Math.floor(i / 3) * (bh + gap), w: bw, h: bh, key: k }));
 }
 function pauseLayout() {
-  return [0, 1, 2, 3].map(i => ({ x: 520, y: 470 + i * 124, w: 560, h: 96 }));
+  return [0, 1, 2, 3, 4].map(i => ({ x: 520, y: 400 + i * 124, w: 560, h: 96 }));
 }
 function helpBackLayout() { return { x: 620, y: 1046, w: 360, h: 72 }; }
 function continueLayout() { return { x: 620, y: 880, w: 360, h: 92 }; }
@@ -370,8 +386,8 @@ function padNav(sel, code) {
 function submitPassword() {
   const hit = L.resolvePasscode(parseInt(password || '0', 10),
                                 L.CONFIG.originalPasscodeBug);
-  if (hit) { faction = hit.faction; level = hit.level; password = '';
-             passwordMsg = ''; startGame(); }
+  if (hit) { faction = hit.faction; level = hit.level;
+             passwordMsg = ''; launchGame('password'); }
   else { passwordMsg = 'Invalid code — try again, or Esc to cancel';
          password = ''; }
 }
@@ -391,24 +407,25 @@ function padPress(which, key) {
     else if (copyInput.length < 6) copyInput += key;
   }
 }
-function pausePick() {
-  if (pauseSel === 0) musicOn = !musicOn;
-  else if (pauseSel === 1) soundOn = !soundOn;
-  else if (pauseSel === 2) { helpReturn = 'paused'; screen = 'help'; }
-  else screen = 'menu';
+function pausePick(){
+  if(pauseSel===0)changeScreen('playing');else if(pauseSel===1)openHelp('paused');
+  else if(pauseSel===2)musicOn=!musicOn;else if(pauseSel===3)soundOn=!soundOn;
+  else{menuSel=selectedMode==='multi'?1:0;changeScreen('menu');}
 }
-function menuPick() {
-  if (menuSel === 0) screen = 'faction';
-  else if (menuSel === 1) { screen = 'password'; password = ''; passwordMsg = ''; }
-  else if (menuSel === 2) { helpReturn = 'menu'; screen = 'help'; }
-  else screen = 'exit';
+function menuPick(){
+  if(menuSel<2){selectedMode=menuSel===0?'single':'multi';modeMenuSel=0;ready=[false,false];changeScreen('mode');}
+  else if(menuSel===2)openHelp('menu');else changeScreen('exit');
 }
-function factionPick() {
-  // Fresh start goes straight into the game: no passcode, no
-  // PAGE/LINE gate, no interstitial to get stuck on.
-  faction = factionSel === 0 ? 'allies' : 'german';
-  level = 0; startGame();
+function modePick(){
+  if(modeMenuSel===0)changeScreen('faction');
+  else if(modeMenuSel===1){password='';passwordMsg='';changeScreen('password');}
+  else changeScreen('menu');
 }
+function factionPick(){faction=factionSel===0?'allies':'german';level=0;launchGame('faction');}
+function modeLayout(){return [0,1,2].map(i=>({x:470,y:512+i*132,w:660,h:104}));}
+function readyLayout(){return [{x:210,y:610,w:540,h:104},{x:850,y:610,w:540,h:104},
+  {x:420,y:900,w:360,h:92},{x:820,y:900,w:360,h:92}];}
+function readyPick(i){if(i<2)ready[i]=true;else if(i===2)openHelp('ready');else readyBack();}
 function canvasPos(e) {
   const r = canvas.getBoundingClientRect();
   return [(e.clientX - r.left) * W / r.width,
@@ -420,6 +437,10 @@ canvas.addEventListener('mousemove', e => {
   if (screen === 'menu')
     menuLayout().forEach((r, i) => {
       if (inRect(mouseX, mouseY, r)) { menuSel = i; hover = true; } });
+  else if (screen === 'mode')
+    modeLayout().forEach((r,i)=>{if(inRect(mouseX,mouseY,r)){modeMenuSel=i;hover=true;}});
+  else if (screen === 'ready')
+    readyLayout().forEach(r=>{if(inRect(mouseX,mouseY,r))hover=true;});
   else if (screen === 'faction')
     factionLayout().forEach((r, i) => {
       if (inRect(mouseX, mouseY, r)) { factionSel = i; hover = true; } });
@@ -442,6 +463,10 @@ canvas.addEventListener('click', e => {
   if (screen === 'menu')
     menuLayout().forEach((r, i) => {
       if (inRect(x, y, r)) { menuSel = i; menuPick(); } });
+  else if (screen === 'mode')
+    modeLayout().forEach((r,i)=>{if(inRect(x,y,r)){modeMenuSel=i;modePick();}});
+  else if (screen === 'ready')
+    readyLayout().forEach((r,i)=>{if(inRect(x,y,r))readyPick(i);});
   else if (screen === 'faction')
     factionLayout().forEach((r, i) => {
       if (inRect(x, y, r)) { factionSel = i; factionPick(); } });
@@ -449,25 +474,25 @@ canvas.addEventListener('click', e => {
     padLayout(W / 2, 560).forEach((r, i) => {
       if (inRect(x, y, r)) { passwordSel = i; padPress('password', r.key); } });
     if (inRect(x, y, { x: 620, y: 1046, w: 360, h: 72 })) {
-      screen = 'menu'; password = '';
+      changeScreen('mode');
     }
   } else if (screen === 'copyprot') {
     padLayout(W / 2, 600).forEach((r, i) => {
       if (inRect(x, y, r)) { copySel = i; padPress('copyprot', r.key); } });
     if (inRect(x, y, { x: 620, y: 1046, w: 360, h: 72 })) {
-      carry = null; copyInput = ''; screen = 'menu';
+      carry = null; copyInput = ''; changeScreen('menu');
     }
   }
   else if (screen === 'paused')
     pauseLayout().forEach((r, i) => {
       if (inRect(x, y, r)) { pauseSel = i; pausePick(); } });
-  else if (screen === 'help' && inRect(x, y, helpBackLayout())) screen = helpReturn;
+  else if (screen === 'help' && inRect(x, y, helpBackLayout())) changeScreen(helpReturn);
   else if (screen === 'europe') europeContinue(); // click anywhere starts
   else if ((screen === 'won' || screen === 'lost' ||
             screen === 'campaignWon') && inRect(x, y, continueLayout()))
     dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter' }));
   else if (screen === 'exit' && inRect(x, y, continueLayout()))
-    screen = 'menu';
+    changeScreen('menu');
 });
 
 function iso(x, y) { return [(x - y) * STEP_X, (x + y) * STEP_Y]; }
@@ -490,27 +515,32 @@ function drawSprite(meta, cx, bottomY) {
  * duration (logic.js interpPos), so motion is continuous at rAF rate
  * while logic speeds stay faithful. tickFloat = fractional logic time. */
 const SCREEN_DIR = [[1, 0.5], [-1, 0.5], [-1, -0.5], [1, -0.5]]; // iso dirs
-function drawShell(sh, v, tickFloat, camX, camY) {
-  // Small elongated shell along the heading at turret height. v comes
-  // from logic.js shellVisualPos: appears at the muzzle, holds during
-  // the spawn-next-tick delay, then moves only forward (monotonic) —
-  // no decaying settle offset, so no backward jerk out of the barrel.
-  const [sx, sy] = iso(v.x, v.y);
-  const cx = sx - camX, cy = sy - camY - 30;
-  const [ux, uy] = SCREEN_DIR[sh.heading];
-  const len = Math.hypot(ux, uy), ex = ux / len, ey = uy / len;
-  ctx.strokeStyle = sh.owner === 'player' ? '#ffb030' : '#ff7040';
-  ctx.lineWidth = 6; ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(cx - ex * 11, cy - ey * 11);
-  ctx.lineTo(cx + ex * 11, cy + ey * 11);
-  ctx.stroke();
-  ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(cx - ex * 6, cy - ey * 6);
-  ctx.lineTo(cx + ex * 8, cy + ey * 8);
-  ctx.stroke();
+function tankMuzzle(ent, heading, owner) {
+  const meta = owner === 'player' ? DATA.manifest.playerTiers[faction][ent.upgrade][heading] :
+    DATA.manifest.tanks['enemy' + Math.min(ent.cls, 4)][heading];
+  return { x: (meta.muzzle[0] - meta.w / 2) * SPRITE_SCALE,
+    y: STEP_Y + (meta.muzzle[1] - (meta.anchor || meta.h)) * SPRITE_SCALE };
 }
+function shellVisualProfile(type, powered = false) {
+  return DATA.manifest.shells[type * (powered ? 2 : 1)];
+}
+function drawShell(sh, v, tickFloat, camX, camY) {
+  const [sx, sy] = iso(v.x, v.y);
+  const [ux, uy] = SCREEN_DIR[sh.heading];
+  const shooter = game.mode === 'single' ? game.player :
+    game.players.find(p => p.id === sh.shooterId && p.lifeId === sh.lifeId && p.alive);
+  const powered = sh.owner === 'player' && (shooter ? shooter.powerTimer > 0 : game.tick < sh.powerUntilTick);
+  const profile = shellVisualProfile(sh.type, powered);
+  const im = images[profile.file];
+  if (!im || !im.complete) return;
+  ctx.save();
+  const offset = shellOrigins.get(sh) || { x: 0, y: -30 };
+  ctx.translate(sx - camX + offset.x, sy - camY + offset.y);
+  ctx.rotate(Math.atan2(uy, ux) - profile.axisAngle);
+  ctx.drawImage(im, -profile.headX, -profile.headY, profile.w, profile.h);
+  ctx.restore();
+}
+
 /* Recoil + muzzle flash for a firing tank (render-only): sprite is
  * offset opposite the heading by logic.js recoilOffset (peak 8 px,
  * 11 px type-2, settled by 220 ms); flash at the barrel tip for
@@ -529,9 +559,7 @@ function recoilFor(ent, movingPlayer) {
 function drawMuzzleFlash(cx, cy, rec, age) {
   const f = L.muzzleFlash(age, rec.type);
   if (!f.alpha) return;
-  const [ux, uy] = SCREEN_DIR[rec.heading];
-  const len = Math.hypot(ux, uy), ex = ux / len, ey = uy / len;
-  const fx = cx + ex * 36, fy = cy - 30 + ey * 36;
+  const fx = cx + rec.muzzle.x, fy = cy + rec.muzzle.y;
   ctx.save();
   ctx.globalAlpha = f.alpha;
   ctx.fillStyle = '#ff8c30';
@@ -541,20 +569,65 @@ function drawMuzzleFlash(cx, cy, rec, age) {
   ctx.restore();
 }
 
-let lastDrawnPlayer, lastDrawnHeading;
-function drawGame(tickFloat) {
-  const p = game.player;
-  const pv = L.interpPos(p, tickFloat);
-  const [pcx, pcy] = iso(pv.x, pv.y);
-  // Camera follows the interpolated player position directly (the
-  // original scrolled a window); no exponential lag, which caused
-  // rubber-banding against the sprite. Clamped to the map diamond.
-  const viewH = H - HUD_H;
-  cam = { x: pcx - W / 2, y: pcy - viewH / 2 - HUD_H / 2 };
-  const camX = Math.max(-31 * STEP_X - 60,
-                        Math.min(31 * STEP_X + 60 - W, cam.x));
-  const camY = Math.max(-190, Math.min(62 * STEP_Y + 40 - H, cam.y));
-  ctx.fillStyle = '#070a04'; ctx.fillRect(0, 0, W, H);
+let coopView=null,worldBounds=null;
+function coopWorldBounds(g){
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  const include=(l,t,r,b)=>{x0=Math.min(x0,l);y0=Math.min(y0,t);x1=Math.max(x1,r);y1=Math.max(y1,b);};
+  for(let y=0;y<32;y++)for(let x=0;x<32;x++){
+    const[u,v]=iso(x,y);include(u-54,v-27,u+54,v+27);
+    const m=g.tiles[g.cells[y*32+x]];
+    if(m){const top=v+27-3*(m.anchor||m.h);include(u-1.5*m.w,top,u+1.5*m.w,top+3*m.h);}
+  }
+  return {x0:x0-56,y0:y0-56,x1:x1+56,y1:y1+56};
+}
+function computeCoopCamera(g,tickFloat,dt,previous,bounds){
+  const points=[];
+  for(const p of g.players){
+    if(p.alive&&p.hp>0){const v=L.interpPos(p,tickFloat);points.push(iso(v.x,v.y));}
+    else if(p.status==='dying'&&p.lives>0){points.push(iso(p.x,p.y));}
+    if((p.status==='dying'&&p.lives>0)||(p.status==='waiting'&&p.replacementReserved))
+      for(const y of [14,15,16,17])points.push(iso(28,y));
+  }
+  if(!points.length)return previous||{cx:756,cy:1242,z:1,x:-44,y:750,dwell:0,zooming:false};
+  const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+  const xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys);
+  // Tall tier art, recoil and fixed-size labels require a 112-pixel safe margin.
+  const floor=Math.min(1,1376/(bounds.x1-bounds.x0),760/(bounds.y1-bounds.y0));
+  const target=Math.max(floor,Math.min(1,1376/Math.max(1,xmax-xmin),760/Math.max(1,ymax-ymin)));
+  let z=previous?.z??target,dwell=previous?.dwell??0,zooming=previous?.zooming??false;
+  if(target<z){z=target;dwell=0;zooming=false;}
+  else{
+    let zoomDt=dt;
+    if(!zooming&&target>=z+0.02){const before=dwell;dwell+=1000*dt;zooming=dwell>=250;zoomDt=Math.max(0,(dwell-Math.max(250,before))/1000);}
+    else if(!zooming)dwell=0;
+    if(zooming){z=Math.min(target,z+0.8*zoomDt);if(z===target){zooming=false;dwell=0;}}
+  }
+  const center=(lo,hi,b0,b1,span,safe)=>{
+    const vl=hi-safe/(2*z),vh=lo+safe/(2*z),mid=(lo+hi)/2;
+    const ml=b1-b0>=span/z?b0+span/(2*z):(b0+b1)/2;
+    const mh=b1-b0>=span/z?b1-span/(2*z):(b0+b1)/2;
+    const il=Math.max(vl,ml),ih=Math.min(vh,mh);
+    return il<=ih?Math.max(il,Math.min(ih,mid)):Math.max(vl,Math.min(vh,mid));
+  };
+  const cx=center(xmin,xmax,bounds.x0,bounds.x1,1600,1376),cy=center(ymin,ymax,bounds.y0,bounds.y1,984,760);
+  return {cx,cy,z,x:cx-800/z,y:cy-492/z,dwell,zooming};
+}
+function drawGame(tickFloat,dt=0) {
+  const multi=game.mode==='multi';
+  const p=game.players[0],pv=L.interpPos(p,tickFloat),[pcx,pcy]=iso(pv.x,pv.y);
+  let camX,camY,viewWidth=W,viewHeight=H;
+  ctx.fillStyle='#070a04';ctx.fillRect(0,0,W,H);
+  if(multi){
+    worldBounds=worldBounds||coopWorldBounds(game);
+    if(!coopView||screen==='playing')coopView=computeCoopCamera(game,tickFloat,dt,coopView,worldBounds);
+    camX=coopView.x;camY=coopView.y;viewWidth=W/coopView.z;viewHeight=984/coopView.z;
+    ctx.save();ctx.beginPath();ctx.rect(0,176,1600,984);ctx.clip();
+    ctx.translate(0,176);ctx.scale(coopView.z,coopView.z);
+  }else{
+    const viewH=H-HUD_H;cam={x:pcx-W/2,y:pcy-viewH/2-HUD_H/2};
+    camX=Math.max(-31*STEP_X-60,Math.min(31*STEP_X+60-W,cam.x));
+    camY=Math.max(-190,Math.min(62*STEP_Y+40-H,cam.y));
+  }
 
   // Pass 1 (ground): ground diamonds + passable terrain (sand/road/
   // pond and passable palms/bushes) always below tanks — driving
@@ -576,7 +649,7 @@ function drawGame(tickFloat) {
     drawables.push({ depth: L.entityDepth(e), kind: 'enemy', e, v });
   }
   for (const it of game.items) drawables.push({ depth: it.x + it.y + 0.4, kind: 'item', it });
-  if (p.alive) drawables.push({ depth: L.entityDepth(p), kind: 'player', v: pv });
+  for(const actor of game.players)if(actor.alive)drawables.push({depth:L.entityDepth(actor),kind:'player',e:actor,v:L.interpPos(actor,tickFloat)});
   for (const sh of game.shells) {
     const v = L.shellVisualPos(sh, tickFloat);
     drawables.push({ depth: L.entityDepth(sh, 0.55), kind: 'shell', sh, v });
@@ -598,7 +671,7 @@ function drawGame(tickFloat) {
     if (d.kind === 'cell') {
       const [sx, sy] = iso(d.x, d.y);
       const cx = sx - camX, cy = sy - camY;
-      if (cx < -140 || cx > W + 140 || cy < -320 || cy > H + 140) continue;
+      if (cx < -140 || cx > viewWidth + 140 || cy < -320 || cy > viewHeight + 140) continue;
       const meta = d.meta;
       // seamless ground: diamond in the tile's own ground colour,
       // expanded 1px so neighbouring diamonds share edges exactly
@@ -618,29 +691,32 @@ function drawGame(tickFloat) {
     } else if (d.kind === 'tall') {
       const [sx, sy] = iso(d.x, d.y);
       const cx = sx - camX, cy = sy - camY;
-      if (cx < -140 || cx > W + 140 || cy < -320 || cy > H + 140) continue;
+      if (cx < -140 || cx > viewWidth + 140 || cy < -320 || cy > viewHeight + 140) continue;
       drawSprite(d.meta, cx, cy + STEP_Y);
     } else if (d.kind === 'enemy' || d.kind === 'player') {
-      const ent = d.kind === 'player' ? p : d.e;
+      const ent = d.e;
       const v = d.v;
       const [sx, sy] = iso(v.x, v.y);
       const set = d.kind === 'player'
         ? (faction === 'allies' ? 'playerAllies' : 'playerGerman')
         : (d.e.cls === 5 ? 'bomber' : 'enemy' + Math.min(d.e.cls, 4));
-      if (d.kind === 'player' && p.shieldTimer > 0 && (game.tick % 2 === 0))
+      if (d.kind === 'player' && ent.shieldTimer > 0 && (game.tick % 2 === 0))
         ctx.globalAlpha = 0.45;
       const rc = recoilFor(ent, d.kind === 'player' && v.progress < 1);
       const isPlayer = d.kind === 'player';
       // Position interpolates, but the player sprite is selected directly from current facing.
-      const visualHeading = isPlayer ? p.heading : L.visualHeading(ent, v.progress, false);
-      const drawn = drawSprite(DATA.manifest.tanks[set][visualHeading],
+      const visualHeading = isPlayer ? ent.heading : L.visualHeading(ent, v.progress, false);
+      const sprites=isPlayer?(DATA.manifest.playerTiers?.[faction]?.[ent.upgrade]||DATA.manifest.tanks[set]):DATA.manifest.tanks[set];
+      const drawn = drawSprite(sprites[visualHeading],
                                sx - camX + rc.x, sy - camY + STEP_Y + rc.y);
-      if (isPlayer && drawn && (p !== lastDrawnPlayer || visualHeading !== lastDrawnHeading)) {
-        lastDrawnPlayer = p;
-        lastDrawnHeading = visualHeading;
-        debugLog.add('visualHeading', { level: game.level, tick: game.tick, tickFloat,
-          heading: p.heading, desiredHeading: gameKeys.desiredHeading, visualHeading,
-          x: p.x, y: p.y, renderX: v.x, renderY: v.y });
+      const controls=isPlayer?playerInputs[game.players.indexOf(ent)]:null;
+      if(isPlayer&&drawn&&(controls.drawnPlayer!==ent||controls.drawnHeading!==visualHeading||controls.drawnUpgrade!==ent.upgrade)){
+        controls.drawnPlayer=ent;controls.drawnHeading=visualHeading;controls.drawnUpgrade=ent.upgrade;
+        debugLog.add('visualHeading',{playerId:ent.id,lifeId:ent.lifeId,level:game.level,tick:game.tick,tickFloat,
+          heading:ent.heading,desiredHeading:controls.keys.desiredHeading,visualHeading,upgrade:ent.upgrade,patRecord:sprites[visualHeading].patRecord,x:ent.x,y:ent.y,
+          renderX:v.x,renderY:v.y,zoom:multi?coopView.z:1,
+          screenX:multi?800+coopView.z*(sx-coopView.cx):sx-camX,
+          screenY:multi?668+coopView.z*(sy-coopView.cy):sy-camY});
       }
       ctx.globalAlpha = 1;
       if (rc.rec) drawMuzzleFlash(sx - camX + rc.x, sy - camY + rc.y,
@@ -670,7 +746,7 @@ function drawGame(tickFloat) {
     } else if (d.kind === 'collapse') {
       const [sx, sy] = iso(d.col.x, d.col.y);
       const cx = sx - camX, cy = sy - camY;
-      if (cx < -140 || cx > W + 140 || cy < -320 || cy > H + 140) continue;
+      if (cx < -140 || cx > viewWidth + 140 || cy < -320 || cy > viewHeight + 140) continue;
       // dust puff at the base, expanding and fading
       ctx.save();
       ctx.globalAlpha = d.anim.dustAlpha;
@@ -700,7 +776,51 @@ function drawGame(tickFloat) {
                    sx - camX, sy - camY - 34);
     }
   }
-  drawHUD();
+  if(multi){
+    ctx.restore();
+    for(const actor of game.players)if(actor.alive){
+      const v=L.interpPos(actor,tickFloat),[u,w]=iso(v.x,v.y);
+      const x=800+coopView.z*(u-coopView.cx),y=668+coopView.z*(w-coopView.cy);
+      ctx.strokeStyle=actor.id==='p1'?'#77baff':'#ffda62';ctx.lineWidth=3;
+      ctx.beginPath();ctx.ellipse(x,y+20*coopView.z,44*coopView.z,20*coopView.z,0,0,Math.PI*2);ctx.stroke();
+      ctx.textAlign='center';ctx.font='bold 22px monospace';ctx.lineWidth=5;ctx.strokeStyle='#10160c';
+      const sprites=DATA.manifest.playerTiers?.[faction]?.[actor.upgrade]||DATA.manifest.tanks[faction==='allies'?'playerAllies':'playerGerman'];
+      const labelY=y-(sprites[actor.heading].h*3-27+11)*coopView.z-8;
+      ctx.strokeText(actor.id.toUpperCase(),x,labelY);
+      ctx.fillStyle=actor.id==='p1'?'#77baff':'#ffda62';ctx.fillText(actor.id.toUpperCase(),x,labelY);
+    }
+    drawCoopHUD();
+  }else drawHUD();
+}
+
+function hudText(text,x,y,width,size=22){
+  ctx.textAlign='left';ctx.font='bold '+size+'px monospace';
+  if(ctx.measureText(text).width>width){ctx.font='bold 18px monospace';}
+  ctx.fillText(text,x,y,width);
+}
+function drawCoopHUD(){
+  ctx.fillStyle='rgba(0,0,0,0.86)';ctx.fillRect(0,0,1600,176);
+  const danger=L.dangerActive(game);
+  const stats=['SCORE '+game.score,'HIGH '+game.hiscore,'ENEMIES '+game.remaining,'AIR '+game.airstrikes,
+    'UP PICKUPS '+game.upgradesThisLevel,game.hqDestroyed?'HQ LOST':danger?'DANGER!':'HQ SAFE'];
+  ctx.fillStyle='#ffd94d';stats.forEach((t,i)=>hudText(t,16+i*264,32,248));
+  game.players.forEach((p,i)=>{
+    const x=16+i*792;ctx.strokeStyle=i===0?'#77baff':'#ffda62';ctx.lineWidth=2;ctx.strokeRect(x,48,776,96);
+    ctx.fillStyle=i===0?'#77baff':'#ffda62';hudText(p.id.toUpperCase()+'  HP '+p.hp+'/'+p.maxHp+'  LEVEL '+p.upgrade+'/4  SPARES '+p.lives,x+12,76,748,24);
+    const effects=[];if(p.alive)for(const[label,n]of[['POWER',p.powerTimer],['SHIELD',p.shieldTimer],['SPEED',p.speedTimer]])
+      if(n>0)effects.push(label+' '+Math.ceil(n/tickHz)+'s');
+    ctx.fillStyle='#cde5ac';hudText(effects.join('   ')||'No personal effects',x+12,104,748,20);
+    const notice=playerInputs[i].notice;
+    const status=p.status==='active'?(notice?.player===p&&performance.now()<notice.until?notice.label:'ACTIVE'):
+      p.status==='dying'?'RESPAWNING':p.status==='waiting'?'WAITING FOR SPAWN'+(game.respawnStallTicks?' · '+Math.max(0,90-game.respawnStallTicks)+' ticks':''):'OUT THIS LEVEL';
+    ctx.fillStyle='#fff';hudText(status,x+12,132,748,20);
+  });
+  ctx.fillStyle='#cde5ac';[['FREEZE',game.freezeTimer],['GATE',game.gateTimer]].forEach(([label,n],i)=>{
+    if(n>0)hudText(label+' '+Math.ceil(n/tickHz)+'s',16+i*388,168,376);
+  });
+  if(showLastInput){ctx.fillStyle='#c0c2b5';hudText(playerInputs.map((c,i)=>'P'+(i+1)+' '+(c.lastKey||'—')).join('  |  ')+'  Global '+(lastKey||'—'),808,168,776,18);}
+  ctx.fillStyle='rgba(0,0,0,0.8)';ctx.fillRect(0,1160,1600,40);ctx.fillStyle='#ddd';
+  hudText('P1 WASD · Space/F fire · Q/E air   |   P2 arrows · Enter/Num0 fire · / air   |   Esc pause',24,1187,1552,22);
 }
 
 function drawHUD() {
@@ -893,8 +1013,8 @@ function drawPad(cx, top, sel) {
 }
 
 const MENU_ITEMS = [
-  ['FACTION', 'Choose Allies or German campaign'],
-  ['PASSWORD', 'Jump to a level with a passcode'],
+  ['SINGLE', 'One tank · original controls'],
+  ['MULTI', 'Two local tanks · defend one HQ together'],
   ['HELP', 'Rewards, effects and controls'],
   ['EXIT', 'Leave the game'],
 ];
@@ -907,22 +1027,42 @@ function drawMenu() {
   footerHint('↑ ↓ / W S select · Enter confirm · Click works too');
   uiEnd();
 }
+function drawModeMenu(){
+  backdrop();uiBegin();titleBlock('CAMPAIGN',selectedMode==='multi'?'MULTI':'SINGLE','Choose a new campaign or enter a level passcode');
+  const items=[['NEW GAME','Choose Allies or German'],['PASSWORD','Start this mode at a passcode level'],['BACK','Return to SINGLE / MULTI']];
+  modeLayout().forEach((r,i)=>drawButton(r,...items[i],i===modeMenuSel));
+  footerHint('Arrows / WASD select · Enter confirm · Esc back');uiEnd();
+}
+function drawReady(){
+  backdrop();uiBegin();titleBlock('LOCAL CO-OP','TWO PLAYERS',faction.toUpperCase()+' · Level '+(level+1)+' · Shared HQ, score and AIR');
+  const lines=[['P1 · BLUE','WASD move · Space / F fire','Q / E airstrike'],['P2 · GOLD','Arrows / numpad move · Enter / Num0 fire','/ or NumDecimal airstrike · Backslash fires too']];
+  lines.forEach((row,i)=>{
+    const x=i===0?210:850;drawPanel(x,390,540,390);ctx.textAlign='center';ctx.fillStyle=i===0?'#77baff':'#ffda62';ctx.font='800 38px '+UI.font;
+    ctx.fillText(row[0],x+270,452);ctx.fillStyle=UI.text;ctx.font='500 25px '+UI.font;
+    ctx.fillText(row[1],x+270,512,500);ctx.fillText(row[2],x+270,552,500);
+    drawButton(readyLayout()[i],ready[i]?'READY':'READY P'+(i+1),null,ready[i]);
+  });
+  drawButton(readyLayout()[2],'HELP',null,false);drawButton(readyLayout()[3],'BACK',null,false);
+  ctx.textAlign='center';ctx.fillStyle=UI.gold;ctx.font='600 27px '+UI.font;
+  ctx.fillText(ready.every(Boolean)?'Both ready — release all controls to start':'Each player: press your FIRE key or click READY',800,842);
+  footerHint('H: help · Esc: back · Three spare lives each · Friendly fire off');uiEnd();
+}
 function drawHelp() {
   backdrop(); uiBegin();
   titleBlock('FIELD GUIDE', 'REWARDS & CONTROLS', 'Drive onto a reward to collect it on arrival');
   const seconds = ticks => (ticks / tickHz).toFixed(1) + 's';
   const guide = [
-    ['1up', '+1 spare life.', 'Used automatically after death.'],
+    ['1up', '+1 spare life for the collector.', 'MULTI: each player has a separate reserve.'],
     ['bomb', 'Destroys enemies in a diamond, radius 8.', 'Instant; no targets means no kills.'],
-    ['fire', '+1 airstrike charge.', 'Alt / Shift / X: strike a 17 × 5 area ahead.'],
+    ['fire', '+1 shared AIR in MULTI.', 'Strike a 17 × 5 area ahead of its user.'],
     ['time', 'Stops enemies + spawning for ' + seconds(L.CONFIG.freezeTicks) + '.', 'Shells and bomb fuses keep moving.'],
-    ['pow', 'New shots deal 4 damage for ' + seconds(L.CONFIG.powerTicks) + '.', 'Normal shots: 1; max-upgrade shots: 2.'],
-    ['shield', 'Blocks shell + bomb damage for ' + seconds(L.CONFIG.shieldTicks) + '.', 'Protects your tank; HQ stays vulnerable.'],
+    ['pow', 'Collector: new shots deal 4 damage for ' + seconds(L.CONFIG.powerTicks) + '.', 'Normal shots: 1; max-upgrade shots: 2.'],
+    ['shield', 'Collector: blocks damage for ' + seconds(L.CONFIG.shieldTicks) + '.', 'Protects your tank; HQ stays vulnerable.'],
     ['gate', 'Blocks enemy tanks + shells near HQ.', seconds(L.CONFIG.gateTicks) + '; does not shield your tank.'],
-    ['speed', 'Moves twice as fast for ' + seconds(L.CONFIG.speedTicks) + '.', 'Applies to new steps; shots unchanged.'],
+    ['speed', 'Collector: moves twice as fast for ' + seconds(L.CONFIG.speedTicks) + '.', 'Applies to new steps; shots unchanged.'],
     ['score5', '+5 score. Immediate.', 'Also updates the session high score.'],
     ['score10', '+10 score. Immediate.', 'Also updates the session high score.'],
-    ['upgrade', '+1 level (cap 4); keeps existing damage.', 'Adds armor HP; level 4 shots deal 2 damage.'],
+    ['upgrade', 'Collector: level +1 and full HP (max 4).', 'Level 4: 2 damage; capped pickup: bonus only.'],
   ];
   drawPanel(100, 370, 1400, 530);
   guide.forEach(([kind, effect, condition], i) => {
@@ -937,16 +1077,16 @@ function drawHelp() {
   ctx.textAlign = 'center'; ctx.fillStyle = UI.khaki; ctx.font = '500 23px ' + UI.font;
   ctx.fillText('Buff repeats refresh duration. Every upgrade pickup adds +5 at level clear, even at the cap.', W / 2, 934);
   ctx.fillStyle = UI.text;
-  ctx.fillText('Arrows / WASD: move · Space / Ctrl: fire · Alt / Shift / X: airstrike · Esc: pause / back', W / 2, 974);
-  ctx.fillText('N: smoothing · F8: input display · F9: save playtest log · Menus: arrows / WASD + Enter, or mouse', W / 2, 1008);
+  ctx.fillText('SINGLE: arrows / WASD · Space / Ctrl fire · Alt / Shift / X air · Esc pause / back', W / 2, 974);
+  ctx.fillText('MULTI: P1 WASD + Space/F + Q/E air  |  P2 arrows + Enter/Num0/Backslash + Slash/NumDecimal air', W / 2, 1008);
   drawButton(helpBackLayout(), 'BACK', null, true);
-  footerHint('Esc / Enter / Space or BACK to return');
+  footerHint('Esc / Enter / BACK return · N smoothing · F8 inputs · F9 save log');
   uiEnd();
 }
 function drawFaction() {
   backdrop();
   uiBegin();
-  titleBlock('CAMPAIGN', 'CHOOSE FACTION', 'Same war, opposite direction');
+  titleBlock(selectedMode.toUpperCase(), 'CHOOSE FACTION', 'One shared campaign · Allies or German');
   const cards = factionLayout();
   const info = [
     { name: 'ALLIES', color: UI.allies, set: 'playerAllies',
@@ -1003,7 +1143,7 @@ function drawFaction() {
 function drawPassword() {
   backdrop();
   uiBegin();
-  titleBlock('LEVEL SELECT', 'PASSCODE', 'Optional — jump to a level. New game: FACTION');
+  titleBlock(selectedMode.toUpperCase(), 'PASSCODE', 'Shared starting level; does not restore score, lives or upgrades');
   digitSlots(password, 4, W / 2, 400);
   drawPad(W / 2, 560, passwordSel);
   const cancel = { x: 620, y: 1046, w: 360, h: 72 };
@@ -1063,10 +1203,8 @@ function drawPause() {
   uiBegin();
   titleBlock('BATTLE EUROPE', 'PAUSED', 'Level ' + (game.level + 1) +
              ' · Score ' + game.score);
-  const items = [['MUSIC', 'Background music', musicOn ? 'ON' : 'OFF'],
-                 ['SOUND', 'Sound effects', soundOn ? 'ON' : 'OFF'],
-                 ['HELP', 'Rewards and controls', undefined],
-                 ['QUIT', 'Abandon this run', undefined]];
+  const items=[['RESUME','Continue this run',undefined],['HELP','Rewards and controls',undefined],
+    ['MUSIC','Background music',musicOn?'ON':'OFF'],['SOUND','Sound effects',soundOn?'ON':'OFF'],['QUIT','Abandon this run',undefined]];
   pauseLayout().forEach((r, i) =>
     drawButton(r, items[i][0], items[i][1], i === pauseSel, items[i][2]));
   footerHint('↑ ↓ select · ← → / Enter toggle · Esc resume');
@@ -1139,24 +1277,31 @@ function frame(now) {
     screenSince = now;
   }
   ctx.imageSmoothingEnabled = smooth;
+  if(screen==='ready'){
+    const held=[...rawDown].some(code=>keyOwner(code,'multi')>=0);
+    if(pageFocused&&!document.hidden&&ready.every(Boolean)&&!held){if(++releasedFrames>=2)startGame();}else releasedFrames=0;
+  }
   if (screen === 'playing' && game) {
-    gameKeys.advance(now);
+    for(const controls of playerInputs)controls.keys.advance(now);
     acc += dt;
     const tickDur = 1 / tickHz;
     while (acc >= tickDur) {
       acc -= tickDur;
-      L.step(game, gameKeys.consume());
-      trackPlayer(game, gameKeys.desiredHeading, game.tick);
-      playEvents(game.events);
-      if (game.phase === 'won') { screen = 'won'; gameKeys.clear(); }
+      const intents=playerInputs.map(c=>c.keys.consume());
+      L.step(game,game.mode==='multi'?intents:intents[0]);
+      playEvents(game.events);trackPlayers(game.tick);
+      if (game.phase === 'won') { changeScreen('won'); clearGameKeys(); }
       if (game.phase === 'campaignWon') {
-        screen = 'campaignWon'; gameKeys.clear(); }
-      if (game.phase === 'lost') { screen = 'lost'; gameKeys.clear(); }
+        changeScreen('campaignWon'); clearGameKeys(); }
+      if (game.phase === 'lost') { changeScreen('lost'); clearGameKeys(); }
+      if(game.phase!=='playing')break;
     }
     lastTickFloat = game.tick + acc / tickDur;
-    trackPlayer(game, gameKeys.desiredHeading, lastTickFloat);
-    drawGame(lastTickFloat);
+    trackPlayers(lastTickFloat);
+    drawGame(lastTickFloat,dt);
   } else if (screen === 'menu') drawMenu();
+  else if (screen === 'mode') drawModeMenu();
+  else if (screen === 'ready') drawReady();
   else if (screen === 'help') drawHelp();
   else if (screen === 'faction') drawFaction();
   else if (screen === 'password') drawPassword();
@@ -1174,12 +1319,12 @@ function frame(now) {
                 'TOP 10');
   else if (screen === 'lost')
     resultPanel('GAME OVER',
-                ['Score ' + game.score,
+                ['Score ' + game.score + (game.lossReason==='spawnBlocked'?' · No safe respawn':''),
                  'Reached level ' + (game.level + 1) + ' of 20'],
                 'TOP 10');
   else if (screen === 'top10') drawTop10();
   else if (screen === 'exit') drawExit();
-  if (showLastInput) {
+  if (showLastInput && !(game?.mode==='multi'&&['playing','paused','won','lost','campaignWon'].includes(screen))) {
     ctx.fillStyle = '#c0c2b5'; ctx.font = '18px monospace';
     ctx.textAlign = 'right';
     const age = Math.floor((performance.now() - lastKeyAt) / 100) / 10;
@@ -1192,8 +1337,10 @@ function frame(now) {
 loadImages(() => requestAnimationFrame(frame));
 
 // Test hook (headless flow tests): read-only view of flow state.
+window.BE_SHELL_PROFILE = shellVisualProfile;
 window.BE_FLOW = { get screen() { return screen; },
                    get game() { return game; },
+                   get selectedMode(){return selectedMode;},get modeMenuSel(){return modeMenuSel;},get ready(){return ready.slice();},
                    get faction() { return faction; },
                    get level() { return level; },
                    get passwordMsg() { return passwordMsg; },

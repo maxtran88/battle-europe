@@ -37,7 +37,15 @@ for name in ('input.js', 'logic.js', 'debuglog.js', 'main.js'):
     html = html.replace(f'<script src="js/{name}"></script>',
                         '<script>\n' + read('js', name) + '\n</script>')
 assert 'src="assets/' not in html and 'src="js/' not in html
-os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
-with open(OUT, 'w') as f:
-    f.write(html)
-print(f'{OUT}: {len(html)} bytes, {len(assets)} assets inlined')
+outputs = [OUT]
+if len(sys.argv) == 1:
+    pages = os.path.normpath(os.path.join(PACKAGE_DIR, '..', 'docs'))
+    os.makedirs(pages, exist_ok=True)
+    with open(os.path.join(pages, '.nojekyll'), 'w'):
+        pass
+    outputs.append(os.path.join(pages, 'index.html'))
+for output in outputs:
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    with open(output, 'w', encoding='utf-8') as f:
+        f.write(html)
+    print(f'{output}: {len(html.encode("utf-8"))} bytes, {len(assets)} assets inlined')
