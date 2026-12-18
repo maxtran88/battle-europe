@@ -22,6 +22,7 @@ function loadImages(done) {
   const walk = o => { if (o && typeof o === 'object') {
     if (o.file) files.add(o.file); else Object.values(o).forEach(walk); } };
   walk(DATA.manifest);
+  for (const level of DATA.levels || []) walk(level.tiles);
   let left = files.size;
   for (const f of files) {
     const im = new Image();

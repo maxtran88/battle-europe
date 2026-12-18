@@ -10,6 +10,35 @@ const boot = require('./browser-harness');
 let passed = 0;
 function test(name, fn) { fn(); passed += 1; console.log('ok -', name); }
 
+test('both faction starts draw their map terrain, HQ, and starting tank', () => {
+  for (const [side, map, road] of [['allies', 0, 'tile-15.png'], ['german', 19, 'tile-s138.png']]) {
+    const b = boot();
+    b.tap('Enter');
+    b.tap('Enter');
+    if (side === 'german') b.tap('ArrowRight');
+    b.tap('Enter');
+    b.frames();
+
+    const g = b.flow.game;
+    assert.strictEqual(g.faction, side);
+    assert.strictEqual(g.mapIndex, map);
+    const drawn = new Set(b.draws.map(d => d.file));
+    assert.ok(drawn.has(road), `${side} spawn road ${road} draws`);
+    for (const [x, y] of b.logic.HQ_CELLS)
+      assert.ok(drawn.has(g.tiles[g.cells[y * 32 + x]].file), `${side} HQ (${x},${y}) draws`);
+    assert.ok(drawn.has(b.data.manifest.playerTiers[side][0][g.player.heading].file),
+              `${side} starting tank draws`);
+  }
+});
+
+test('preloads terrain for every campaign map, including destruction variants', () => {
+  const b = boot();
+  const loaded = new Set(b.evaluate('Object.keys(images)'));
+  for (const [map, level] of b.data.levels.entries())
+    for (const {file} of Object.values(level.tiles))
+      assert.ok(loaded.has(file), `map ${map} terrain ${file} loaded`);
+});
+
 for (const heading of [0, 1, 2, 3])
   test(`shell monotonic forward + recoil opposite heading ${heading}`,
        () => simulate(heading, 1));
