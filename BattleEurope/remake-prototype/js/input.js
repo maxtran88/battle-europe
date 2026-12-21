@@ -75,7 +75,7 @@ const BE_INPUT = (() => {
       },
     };
   }
-  const TAP_MS = 30, RELEASE_MS = 90, REMAP_WINDOW_MS = 25, REMAP_HOLD_MS = 100;
+  const TAP_MS = 30, REMAP_WINDOW_MS = 25, REMAP_HOLD_MS = 100;
 
   function qualifyDirections(actions, face, bindings = SOLO) {
     const { DIR_CODES } = bindings;
@@ -88,11 +88,7 @@ const BE_INPUT = (() => {
     function advance(now) {
       let next = null, speculative = false;
       lastHeld = null;
-      for (const [code, key] of held) {
-        if (now >= key.releaseAt) {
-          held.delete(code);
-          continue;
-        }
+      for (const key of held.values()) {
         lastHeld = key;
         const age = now - key.started;
         const ready = key.remap ? age > REMAP_HOLD_MS : age >= TAP_MS;
@@ -129,17 +125,15 @@ const BE_INPUT = (() => {
           }
         } else if (!Object.hasOwn(DIR_CODES, code)) {
           actions.keyDown(code, repeat);
-        } else {
+        } else if (!repeat) {
           const key = held.get(code);
-          if (key && now < key.releaseAt) {
-            // A repeat reaffirms a hold, but cannot take over from a newer direction.
-            if (key.releaseAt !== Infinity) key.releaseAt = Infinity;
-            else if (!repeat) key.duplicateAt = now;
-          } else if (!repeat) {
-            held.delete(code);
+          if (key) {
+            // Only a qualified hold can survive a short duplicate down/up pair.
+            if (key.used) key.duplicateAt = now;
+          } else {
             held.set(code, { heading: DIR_CODES[code], started: now,
                              remap: code === 'KeyA' && Math.abs(now - lastBackspace) <= REMAP_WINDOW_MS,
-                             used: false, releaseAt: Infinity, duplicateAt: -Infinity });
+                             used: false, duplicateAt: -Infinity });
           }
         }
         advance(now);
@@ -151,14 +145,9 @@ const BE_INPUT = (() => {
             // The matching short duplicate release does not end the original hold.
             key.duplicateAt = -Infinity;
           } else {
-            const age = now - key.started;
-            if (!(key.remap ? age > REMAP_HOLD_MS : age >= TAP_MS)) {
-              held.delete(code);
-            } else if (key.releaseAt === Infinity) {
-              // Preserve a deliberate tap that crossed the threshold between frames.
-              advance(now);
-              key.releaseAt = now + RELEASE_MS;
-            }
+            // Preserve a deliberate tap that crossed the threshold between frames.
+            advance(now);
+            held.delete(code);
           }
         } else {
           actions.keyUp(code);

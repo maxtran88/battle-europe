@@ -13,20 +13,20 @@ test('all simultaneous directions, fire aliases and independent latches',()=>{
    assert.equal(intent.heading,I.MULTI[slot].DIR_CODES[slot?b:a]);assert.equal(intent.move,true);assert.equal(intent.fire,true);}
  }
 });
-test('P1 chatter, release grace and fallback never disturb P2',()=>{
+test('P1 chatter, release and fallback never disturb P2',()=>{
  const a=latch(0).keys,b=latch(1).keys;
  b.keyDown('ArrowUp',false,0);b.keyDown('Enter',false,0);b.advance(30);
  a.keyDown('KeyA',false,50);a.keyDown('Backspace',false,55);a.advance(150);assert.equal(a.consume().move,false);
  a.advance(151);assert.equal(a.consume().heading,1);
  assert.equal(b.consume().heading,2);assert.equal(b.consume().fire,true);
- a.keyDown('KeyD',false,170);a.advance(200);a.keyUp('KeyD',210);a.advance(299);assert.equal(a.consume().heading,3);
- a.advance(300);assert.equal(a.consume().heading,1);assert.equal(b.consume().heading,2);
+ a.keyDown('KeyD',false,170);a.advance(200);assert.equal(a.consume().heading,3);
+ a.keyUp('KeyD',210);assert.equal(a.consume().heading,1);assert.equal(b.consume().heading,2);
 });
 test('qualification and release boundaries work independently for both players',()=>{
  for(const slot of [0,1])for(const code of Object.keys(I.MULTI[slot].DIR_CODES)){
   const {keys,faces}=latch(slot);keys.keyDown(code,false,0);assert.equal(faces.at(-1)[0],I.MULTI[slot].DIR_CODES[code]);
   keys.advance(29);assert.equal(keys.consume().move,false);keys.advance(30);assert.equal(keys.consume().move,true);
-  keys.keyUp(code,100);keys.advance(189);assert.equal(keys.consume().move,true);keys.advance(190);assert.equal(keys.consume().move,false);
+  keys.keyUp(code,100);assert.equal(keys.consume().move,false);
  }
 });
 test('both airstrike profiles latch edges once, and clear removes queued actions',()=>{

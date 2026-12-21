@@ -459,33 +459,77 @@ test('main: Log 4 startup A holds through duplicate chatter and stops on real re
   assert.ok(moves.every((e, i) => !i || e.startTick - moves[i - 1].startTick === 4));
   assert.equal(p.y, 15 + moves.length);
   b.keyUp('KeyA');
-  at(7956);
-  assert.equal(b.desiredHeading(), 1);
-  at(7957);
   assert.equal(b.desiredHeading(), null);
   const y = p.y;
   at(8457);
-  assert.equal(p.y, y, 'no new step after release grace expires');
+  assert.equal(p.y, y, 'no new step after release');
 });
 
-test('direction release grace cancels on renewals for all aliases', () => {
+for (const lateRepeat of [false, true]) {
+  test(`main: releasing A stops at the current cell (late repeat: ${lateRepeat})`, () => {
+    const b = boot();
+    b.startAllies();
+    const g = b.flow.game, p = g.player;
+    g.spawnTimer = 99999;
+    b.rawKey('KeyA');
+    assert.equal(p.heading, 1);
+    b.frames(53, 10); // release just before the next movement tick
+    assert.deepEqual([p.x, p.y], [28, 16]);
+    b.keyUp('KeyA');
+    if (lateRepeat) {
+      b.frames(1, 10);
+      b.rawKey('KeyA', { repeat: true });
+    }
+    b.frames(100, 10);
+    assert.deepEqual([p.x, p.y], [28, 16]);
+    assert.equal(b.desiredHeading(), null);
+    b.key('Escape');
+    b.key('Escape');
+    b.rawKey('KeyA');
+    b.frames(5, 10);
+    b.keyUp('KeyA');
+    b.frames(60, 10);
+    assert.deepEqual([p.x, p.y], [28, 17], 'a fresh tap still works after pause');
+  });
+}
+
+for (const paired of [false, true]) {
+  test(`main: short duplicate A chatter cannot become a hold (Backspace: ${paired})`, () => {
+    const b = boot();
+    b.startAllies();
+    const g = b.flow.game, p = g.player;
+    g.spawnTimer = 99999;
+    b.rawKey('KeyA');
+    b.frames(1, 5);
+    b.rawKey('KeyA');
+    if (paired) {
+      b.rawKey('Backspace');
+      b.keyUp('Backspace');
+    }
+    b.frames(1, 5);
+    b.keyUp('KeyA');
+    b.frames(100, 10);
+    assert.deepEqual([p.x, p.y], [28, 15]);
+    assert.equal(p.heading, 2);
+    assert.equal(b.desiredHeading(), null);
+  });
+}
+
+test('direction release ignores repeat and allows fresh presses for all aliases', () => {
   const { qualifyDirections } = require('../js/input.js');
   for (const code of [...Object.values(DIR_KEY), ...Object.values(DIR_WASD)]) {
-    for (const repeat of [false, true]) {
-      const keys = qualifyDirections(createInputLatch(), () => {});
-      keys.keyDown(code, false, 0);
-      keys.advance(30);
-      const original = keys.consume().heading;
-      keys.keyUp(code, 100);
-      keys.advance(150);
-      assert.equal(keys.consume().heading, original, code);
-      keys.keyDown(code, repeat, 189);
-      keys.advance(300);
-      assert.equal(keys.consume().heading, original, code);
-      keys.keyUp(code, 400);
-      keys.advance(490);
-      assert.equal(keys.consume().heading, null, code);
-    }
+    const keys = qualifyDirections(createInputLatch(), () => {});
+    keys.keyDown(code, false, 0);
+    keys.advance(30);
+    const original = keys.consume().heading;
+    keys.keyUp(code, 100);
+    keys.keyDown(code, true, 120);
+    assert.equal(keys.consume().heading, null, code);
+    keys.keyDown(code, false, 125);
+    keys.advance(300);
+    assert.equal(keys.consume().heading, original, code);
+    keys.keyUp(code, 400);
+    assert.equal(keys.consume().heading, null, code);
   }
 });
 
@@ -613,8 +657,6 @@ test('main: every direction faces, rolls back short taps, and resumes a held key
     b.rawKey(other, { repeat: true });
     assert.equal(p.heading, heading, code);
     b.keyUp(code);
-    assert.equal(p.heading, heading, code);
-    b.frames(6, 15);
     assert.equal(p.heading, fallback, code);
   }
 });
@@ -932,9 +974,8 @@ test('main: overlapping keys retarget and fall back across every movement phase'
       assert.equal(p.moveHeading, heading, context);
       b.keyUp(next);
       const expected = releaseOldFirst ? heading : 3;
-      assert.equal(b.desiredHeading(), heading, context);
-      b.frames(5, 62);
       assert.equal(b.desiredHeading(), releaseOldFirst ? null : 3, context);
+      b.frames(5, 62);
       assert.equal(p.heading, expected, context);
       b.key(next, { repeat: true });
       assert.equal(b.playerDraw().heading, expected, context);
@@ -1041,8 +1082,6 @@ test('main: Space keeps held Right until release falls back to Left', () => {
   b.ticks(1);
   assert.equal(b.playerDraw().heading, 3);
   b.keyUp('ArrowRight');
-  assert.equal(b.desiredHeading(), 3);
-  b.frames(6, 15);
   assert.equal(b.desiredHeading(), 1);
   b.ticks(1);
   assert.equal(b.playerDraw().heading, 1);
@@ -1298,6 +1337,29 @@ test('main: blur in gameplay clears held direction (no stuck key)', () => {
   b.keyUp('ArrowLeft'); b.ticks(4);             // late keyup: no tap
   assert.deepStrictEqual([p.x, p.y], [x, y]);
 });
+
+for (const [event, loseFocus] of [['blur', b => b.blur()], ['hide', b => b.visibility(true)]]) {
+  test(`main: lost A keyup on ${event} cannot restart movement on refocus`, () => {
+    const b = require('./browser-harness')();
+    b.startSingle();
+    const g = b.flow.game, p = g.player;
+    g.spawnTimer = 99999;
+    b.down('KeyA');
+    b.frames(30, 16);
+    assert.deepEqual([p.x, p.y], [28, 16]);
+    loseFocus(b);
+    b.visibility(false);
+    b.focus();
+    b.down('KeyA', { repeat: true });
+    b.frames(60, 16);
+    assert.deepEqual([p.x, p.y], [28, 16]);
+    b.down('KeyA');
+    b.frames(3, 16);
+    b.up('KeyA');
+    b.frames(60, 16);
+    assert.deepEqual([p.x, p.y], [28, 17]);
+  });
+}
 
 test('main: Ctrl fire + Shift/X airstrike in gameplay', () => {
   const b = boot(); b.startAllies();

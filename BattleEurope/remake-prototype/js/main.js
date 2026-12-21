@@ -267,7 +267,7 @@ addEventListener('keydown',e=>{
   const slot=keyOwner(e.code,screen==='playing'?game.mode:selectedMode);
   debugLog.add('keydown',{code:e.code,repeat:!!e.repeat,screen,tick:game?.tick,
     playerId:['playing','ready'].includes(screen)&&slot>=0?'p'+(slot+1):null,quarantined:blockedUntilUp.has(e.code)});
-  rawDown.add(e.code);
+  if(!e.repeat)rawDown.add(e.code);
   if(!e.repeat){lastKey=e.code;lastKeyAt=performance.now();if(['playing','ready'].includes(screen)&&playerInputs[slot]){
     playerInputs[slot].lastKey=e.code;playerInputs[slot].lastKeyAt=performance.now();}}
   if(code==='F9'){e.preventDefault();if(!e.repeat){debugLog.flush(true);BE_DEBUG.download(debugLog.exportData(),document,URL,setTimeout);}return;}

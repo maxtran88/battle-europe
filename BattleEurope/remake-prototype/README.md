@@ -34,12 +34,11 @@ without taking a step. If Backspace arrives within 25 ms of KeyA, A
 needs a continuous hold of more than 100 ms to move. A Backspace signal
 after A can also cancel A's provisional heading.
 
-Once a key qualifies, keyup gets a 90 ms grace period. A new down or
-repeat on the same key cancels release without changing priority. A
-short duplicate down/up pair on an already-held key is ignored even if
-there are no more repeats. When the grace expires, the game stops
-starting new steps in that direction or resumes another held direction.
-A step already in progress can finish. F8 toggles the raw key display.
+Keyup ends held movement immediately or resumes another held direction.
+A qualified tap still takes one step, and a step already in progress can
+finish. Key repeat leaves direction priority and released keys alone.
+Only an already-qualified hold can survive a short duplicate down/up
+pair. F8 toggles the raw key display.
 
 If a step is underway when
 the heading changes, the tank settles to the nearest cell centre within
