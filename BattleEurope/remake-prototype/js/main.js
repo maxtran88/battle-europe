@@ -15,6 +15,10 @@ const ctx = canvas.getContext('2d');
 const DATA = window.BE_DATA, L = window.BE_LOGIC;
 const params = new URLSearchParams(location.search);
 const tickHz = parseFloat(params.get('tick')) || L.CONFIG.tickHz;
+const HD = window.BE_HD;
+let theme = 'classic';
+try { if (localStorage.getItem('be-theme') === 'hd') theme = 'hd'; } catch {}
+if (['hd', 'classic'].includes(params.get('theme'))) theme = params.get('theme');
 
 const images = {};
 function loadImages(done) {
@@ -22,13 +26,14 @@ function loadImages(done) {
   const walk = o => { if (o && typeof o === 'object') {
     if (o.file) files.add(o.file); else Object.values(o).forEach(walk); } };
   walk(DATA.manifest);
+  walk(HD?.atlas);
   for (const level of DATA.levels || []) walk(level.tiles);
   let left = files.size;
   for (const f of files) {
-    const im = new Image();
-    im.onload = im.onerror = () => { if (--left === 0) done(); };
+    const im = images[f] = new Image();
+    im.onload = () => { if (--left === 0) done(); };
+    im.onerror = () => { delete images[f]; im.onload(); };
     im.src = (window.BE_ASSETS && window.BE_ASSETS[f]) || ('assets/' + f);
-    images[f] = im;
   }
 }
 
@@ -54,6 +59,8 @@ let mouseX = -1, mouseY = -1;
 let cam = null;   // smoothed camera {x,y} in iso px
 const recoils = new Map(); // per-tank render effects
 const shellOrigins = new WeakMap(); // muzzle captured at fire time, independent of later tank changes
+const treadMarks = [];
+const lastTread = new WeakMap();
 const ITEM_LABELS = { '1up': 'Extra life', bomb: 'Diamond bomb', fire: 'Airstrike +1',
   time: 'Freeze', pow: 'Power', shield: 'Shield', gate: 'HQ gate',
   speed: 'Speed', score5: 'Score +5', score10: 'Score +10', upgrade: 'Upgrade' };
@@ -201,14 +208,14 @@ function startGame() {
   const seed=((Math.random()*1e9)|0)||1993;
   game=L.createGame(DATA,{mode:selectedMode,faction,level,config:{tickHz},seed});
   runId++;cam=null;coopView=null;worldBounds=null;acc=0;lastTickFloat=0;
-  recoils.clear();collapses.clear();configureInputs();changeScreen('playing');
+  recoils.clear();collapses.clear();treadMarks.length=0;configureInputs();changeScreen('playing');
   debugLog.add('runStart',{runId,mode:game.mode,playerIds:game.players.map(p=>p.id),faction,level,mapIndex:game.mapIndex,seed});
   trackPlayers(game.tick,true);
 }
 function startNextLevel() {
   clearGameKeys();game=L.nextLevel(DATA,game,{seed:((Math.random()*1e9)|0)||1993});level=game.level;
   cam=null;coopView=null;worldBounds=null;acc=0;lastTickFloat=0;
-  recoils.clear();collapses.clear();configureInputs();changeScreen('playing');trackPlayers(game.tick,true);
+  recoils.clear();collapses.clear();treadMarks.length=0;configureInputs();changeScreen('playing');trackPlayers(game.tick,true);
 }
 function launchGame(origin) {
   if(selectedMode==='multi'){readyOrigin=origin;changeScreen('ready');} else startGame();
@@ -288,6 +295,7 @@ addEventListener('keydown',e=>{
   const up=code==='ArrowUp'||code==='KeyW', down=code==='ArrowDown'||code==='KeyS';
   const confirm=code==='Enter'||code==='Space';
   if(screen==='menu'){
+    if(code==='KeyT'&&!e.repeat)toggleTheme();
     if(up)menuSel=(menuSel+3)%4;if(down)menuSel=(menuSel+1)%4;
     if(confirm)menuPick();if(code==='Escape')changeScreen('exit');
   }else if(screen==='mode'){
@@ -352,6 +360,12 @@ addEventListener('keyup',e=>{
 const PAD_KEYS = ['1','2','3','4','5','6','7','8','9','DEL','0','OK'];
 function menuLayout() {
   return MENU_ITEMS.map((_, i) => ({ x: 470, y: 512 + i * 132, w: 660, h: 104 }));
+}
+const themeButton = { x: 1030, y: 48, w: 490, h: 58 };
+function toggleTheme() {
+  if (!images[HD?.atlas.file]?.complete) return;
+  theme = theme === 'classic' ? 'hd' : 'classic';
+  try { localStorage.setItem('be-theme', theme); } catch {}
 }
 function factionLayout() {
   return [{ x: 210, y: 400, w: 540, h: 560 },
@@ -434,10 +448,11 @@ function canvasPos(e) {
 canvas.addEventListener('mousemove', e => {
   [mouseX, mouseY] = canvasPos(e);
   let hover = false;
-  if (screen === 'menu')
+  if (screen === 'menu') {
+    hover = inRect(mouseX, mouseY, themeButton) && !!images[HD?.atlas.file];
     menuLayout().forEach((r, i) => {
       if (inRect(mouseX, mouseY, r)) { menuSel = i; hover = true; } });
-  else if (screen === 'mode')
+  } else if (screen === 'mode')
     modeLayout().forEach((r,i)=>{if(inRect(mouseX,mouseY,r)){modeMenuSel=i;hover=true;}});
   else if (screen === 'ready')
     readyLayout().forEach(r=>{if(inRect(mouseX,mouseY,r))hover=true;});
@@ -460,10 +475,11 @@ canvas.addEventListener('mousemove', e => {
 });
 canvas.addEventListener('click', e => {
   const [x, y] = canvasPos(e);
-  if (screen === 'menu')
+  if (screen === 'menu') {
+    if (inRect(x, y, themeButton)) toggleTheme();
     menuLayout().forEach((r, i) => {
       if (inRect(x, y, r)) { menuSel = i; menuPick(); } });
-  else if (screen === 'mode')
+  } else if (screen === 'mode')
     modeLayout().forEach((r,i)=>{if(inRect(x,y,r)){modeMenuSel=i;modePick();}});
   else if (screen === 'ready')
     readyLayout().forEach((r,i)=>{if(inRect(x,y,r))readyPick(i);});
@@ -497,16 +513,133 @@ canvas.addEventListener('click', e => {
 
 function iso(x, y) { return [(x - y) * STEP_X, (x + y) * STEP_Y]; }
 
-function drawSprite(meta, cx, bottomY) {
+function hdEnabled() {
+  return theme === 'hd' && !!images[HD?.atlas.file]?.complete;
+}
+function vehicleKey(meta, enemy) {
+  if (enemy && meta.file.startsWith('tank-enemy'))
+    return 'enemy/' + (faction === 'allies' ? 'german' : 'allies') + '/' + meta.file;
+  return meta.file;
+}
+function drawHD(key, x, y, w, h) {
+  const region = HD.regions[key];
+  if (!region) return false;
+  ctx.drawImage(images[HD.atlas.file], ...region, x, y, w ?? region[2], h ?? region[3]);
+  return true;
+}
+function drawSprite(meta, cx, bottomY, hd = false) {
   if (!meta) return;
-  const im = images[meta.file];
-  if (!im || !im.complete) return;
   const w = meta.w * SPRITE_SCALE, h = meta.h * SPRITE_SCALE;
   // meta.anchor: native px from sprite top to diamond bottom-tip line
   const top = meta.anchor ? bottomY - meta.anchor * SPRITE_SCALE
                           : bottomY - h;
+  if (hd && drawHD(meta.file, cx - w / 2, top, w, h)) return true;
+  const im = images[meta.file];
+  if (!im || !im.complete) return;
   ctx.drawImage(im, cx - w / 2, top, w, h);
   return true;
+}
+
+function drawTerrain(meta, x, y, cx, bottomY, hd, damaged = false) {
+  const winter = hd && [10, 16, 17, 18].includes(game.mapIndex);
+  const snowKey = winter && 'snow/' + meta.file;
+  const snowFence = winter && HD.fences[meta.file];
+  if (snowFence) {
+    const [kind, dirs] = snowFence;
+    let state = 0;
+    for (const [i, dir] of dirs.entries()) {
+      const [dx, dy] = GROUND_EDGES[dir], nx = x + dx, ny = y + dy;
+      if (nx < 0 || nx >= 32 || ny < 0 || ny >= 32) continue;
+      const file = game.tiles[game.cells[ny*32+nx]]?.file;
+      if (HD.fences[file]?.[1].includes(dir ^ 1)) state += 3**i;
+      else if (HD.walls[file]?.includes(dir ^ 1)) state += 2*3**i;
+    }
+    const key = `snow/fence/${kind}/${dirs.join('')}/${state}`;
+    if (HD.regions[key]) {
+      const [, , width, height] = HD.regions[key];
+      return drawHD(key, cx - width / 2, bottomY - height);
+    }
+  }
+  if (winter && HD.walls[meta.file]) {
+    const dirs = HD.walls[meta.file];
+    let joined = 0;
+    if (dirs.includes(1) && x < 31 && HD.walls[game.tiles[game.cells[y*32+x+1]]?.file]?.includes(0)) joined |= 1;
+    if (dirs.includes(3) && y < 31 && HD.walls[game.tiles[game.cells[(y+1)*32+x]]?.file]?.includes(2)) joined |= 2;
+    const key = `snow/wall/${joined}/${meta.file}`;
+    if (HD.regions[key]) {
+      const [, , width, height] = HD.regions[key];
+      return drawHD(key, cx - width / 2, bottomY - height);
+    }
+  }
+  const snowSandbag = winter && HD.snowSandbags[meta.file];
+  if (snowSandbag) {
+    const adjacent = GROUND_EDGES.flatMap(([dx,dy],dir)=>{
+      const nx=x+dx,ny=y+dy;
+      if(nx<0||nx>=32||ny<0||ny>=32)return [];
+      const next=game.tiles[game.cells[ny*32+nx]]?.file;
+      return HD.snowSandbags[next]?.includes(dir^1)?[dir]:[];
+    });
+    const dirs=adjacent.length===2?adjacent:snowSandbag;
+    const joined=Number(dirs.includes(1)&&adjacent.includes(1))+2*Number(dirs.includes(3)&&adjacent.includes(3));
+    const key=`snow/sandbag/${dirs.join('')}/${joined}`;
+    if(HD.regions[key]) {
+      const [, , width, height]=HD.regions[key];
+      return drawHD(key,cx-width/2,bottomY-height);
+    }
+  }
+  if (snowKey && HD.regions[snowKey])
+    return drawHD(snowKey, cx - meta.w * SPRITE_SCALE / 2,
+      bottomY - meta.anchor * SPRITE_SCALE, meta.w * SPRITE_SCALE, meta.h * SPRITE_SCALE);
+  const breaking = hd && damaged && 'damage/' + meta.file;
+  if (breaking && HD.regions[breaking])
+    return drawHD(breaking, cx - meta.w * SPRITE_SCALE / 2, bottomY - meta.anchor * SPRITE_SCALE);
+  if (hd && HD.sandbags.includes(meta.file)) {
+    const adjacent = GROUND_EDGES.flatMap(([dx,dy], dir) => {
+      const nx = x+dx, ny = y+dy;
+      if (nx < 0 || nx >= 32 || ny < 0 || ny >= 32) return [];
+      return HD.sandbags.includes(game.tiles[game.cells[ny*32+nx]]?.file) ? [dir] : [];
+    });
+    const dirs = adjacent.length === 2 ? adjacent : adjacent[0] >= 2 ? [2,3] : [0,1];
+    const joined = Number(dirs.includes(1) && adjacent.includes(1)) +
+      2*Number(dirs.includes(3) && adjacent.includes(3));
+    const key = 'sandbag/' + dirs.join('') + '/' + joined;
+    const [, , width, height] = HD.regions[key];
+    return drawHD(key, cx - width / 2, bottomY - height);
+  }
+  const fence = hd && HD.fences[meta.file];
+  if (fence) {
+    const [kind, dirs] = fence;
+    let state = 0;
+    for (const [i, dir] of dirs.entries()) {
+      const [dx, dy] = GROUND_EDGES[dir], nx = x + dx, ny = y + dy;
+      if (nx < 0 || nx >= 32 || ny < 0 || ny >= 32) continue;
+      const file = game.tiles[game.cells[ny*32+nx]]?.file;
+      if (HD.fences[file]?.[1].includes(dir ^ 1)) state += 3**i;
+      else if (HD.walls[file]?.includes(dir ^ 1)) state += 2*3**i;
+    }
+    const shape = damaged && kind === 'wood' ? 'damaged' : state;
+    const key = 'fence/' + kind + '/' + dirs.join('') + '/' + shape;
+    const [, , width, height] = HD.regions[key];
+    return drawHD(key, cx - width / 2, bottomY - height);
+  }
+  const wall = hd && HD.walls[meta.file];
+  if (wall) {
+    let joined = 0;
+    if (wall.includes(1) && x < 31 && HD.walls[game.tiles[game.cells[y*32+x+1]]?.file]?.includes(0))
+      joined |= 1;
+    if (wall.includes(3) && y < 31 && HD.walls[game.tiles[game.cells[(y+1)*32+x]]?.file]?.includes(2))
+      joined |= 2;
+    const key = joined ? 'wall/' + joined + '/' + meta.file : meta.file;
+    const [, , width, height] = HD.regions[key];
+    return drawHD(key, cx - width / 2, bottomY - height);
+  }
+  if (hd && HD.palms.includes(meta.file)) {
+    const variant = (x & 1) + 2*(y & 1);
+    const key = variant ? 'palm/' + variant + '/' + meta.file : meta.file;
+    const [, , width] = HD.regions[key];
+    return drawHD(key, cx - width / 2, bottomY - meta.anchor * SPRITE_SCALE);
+  }
+  return drawSprite(meta, cx, bottomY, hd);
 }
 
 /* Smooth rendering: logic commits a cell step every N ticks; the
@@ -515,9 +648,51 @@ function drawSprite(meta, cx, bottomY) {
  * duration (logic.js interpPos), so motion is continuous at rAF rate
  * while logic speeds stay faithful. tickFloat = fractional logic time. */
 const SCREEN_DIR = [[1, 0.5], [-1, 0.5], [-1, -0.5], [1, -0.5]]; // iso dirs
+const GROUND_EDGES = [[-1,0],[1,0],[0,-1],[0,1]];
+function drawGroundEdges(d, left, top) {
+  const material = HD.ground[d.meta?.file];
+  if (!material) return;
+  for (const [side, [dx, dy]] of GROUND_EDGES.entries()) {
+    const x = d.x + dx, y = d.y + dy;
+    if (x < 0 || x >= 32 || y < 0 || y >= 32) continue;
+    const neighbor = game.tiles[game.cells[y*32+x]];
+    const next = HD.ground[neighbor?.file];
+    if (next && next !== material) drawHD('edge/' + next + '/' + side, left, top);
+  }
+}
+function drawTreads(drawables, tickFloat, camX, camY) {
+  const lifetime = tickHz * 2.1;
+  while (treadMarks.length && tickFloat - treadMarks[0].tick > lifetime) treadMarks.shift();
+  for (const {kind, e, v} of drawables) {
+    if ((kind !== 'player' && kind !== 'enemy') || v.progress >= 1) continue;
+    const [x, y] = iso(v.x, v.y);
+    const last = lastTread.get(e);
+    if (last && Math.hypot(x - last.x, y - last.y) < 10) continue;
+    const [dx, dy] = iso(e.x - e.fromX, e.y - e.fromY);
+    if (dx === 0 && dy === 0) continue;
+    const mark = {x, y, angle: Math.atan2(dy, dx), tick: tickFloat};
+    lastTread.set(e, mark);
+    treadMarks.push(mark);
+  }
+  ctx.save();
+  for (const mark of treadMarks) {
+    const age = (tickFloat - mark.tick) / tickHz;
+    ctx.save();
+    ctx.translate(mark.x - camX, mark.y - camY + 6);
+    ctx.rotate(mark.angle);
+    ctx.globalAlpha = Math.max(0, .30 * (1 - age / 2.1));
+    ctx.fillStyle = '#574937';
+    ctx.fillRect(-6, -10, 10, 3);
+    ctx.fillRect(-6, 7, 10, 3);
+    ctx.restore();
+  }
+  ctx.restore();
+}
 function tankMuzzle(ent, heading, owner) {
   const meta = owner === 'player' ? DATA.manifest.playerTiers[faction][ent.upgrade][heading] :
     DATA.manifest.tanks['enemy' + Math.min(ent.cls, 4)][heading];
+  const vehicle = hdEnabled() && HD.vehicles[vehicleKey(meta, owner !== 'player')];
+  if (vehicle) return { x: vehicle[2], y: STEP_Y + vehicle[3] };
   return { x: (meta.muzzle[0] - meta.w / 2) * SPRITE_SCALE,
     y: STEP_Y + (meta.muzzle[1] - (meta.anchor || meta.h)) * SPRITE_SCALE };
 }
@@ -614,9 +789,11 @@ function computeCoopCamera(g,tickFloat,dt,previous,bounds){
 }
 function drawGame(tickFloat,dt=0) {
   const multi=game.mode==='multi';
+  const hd = hdEnabled();
+  ctx.imageSmoothingEnabled = hd || smooth;
   const p=game.players[0],pv=L.interpPos(p,tickFloat),[pcx,pcy]=iso(pv.x,pv.y);
   let camX,camY,viewWidth=W,viewHeight=H;
-  ctx.fillStyle='#070a04';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle=hd?'#20251f':'#070a04';ctx.fillRect(0,0,W,H);
   if(multi){
     worldBounds=worldBounds||coopWorldBounds(game);
     if(!coopView||screen==='playing')coopView=computeCoopCamera(game,tickFloat,dt,coopView,worldBounds);
@@ -643,6 +820,8 @@ function drawGame(tickFloat,dt=0) {
     drawables.push({ depth: x + y - 1000, kind: 'cell', x, y, meta });
     if (isTall(meta))
       drawables.push({ depth: x + y, kind: 'tall', x, y, meta });
+    else if (hd && (HD.regions[meta?.file] || ([10,16,17,18].includes(game.mapIndex) && HD.regions['snow/'+meta?.file])))
+      drawables.push({ depth: x + y - 800, kind: 'tall', x, y, meta });
   }
   for (const e of game.enemies) {
     const v = L.interpPos(e, tickFloat);
@@ -657,6 +836,7 @@ function drawGame(tickFloat,dt=0) {
   for (const fx of game.effects) drawables.push({ depth: fx.x + fx.y + 0.6, kind: 'fx', fx });
   for (const b of game.bombs || [])
     drawables.push({ depth: b.x + b.y + 0.6, kind: 'bomb', b });
+  if (hd) drawables.push({ depth: -900, kind: 'tracks' });
   // Wall collapse (render-only): old tall sprite sinks/fades over the
   // new damaged/rubble sprite, depth-sorted with tall overlays.
   for (const [key, col] of collapses) {
@@ -673,14 +853,29 @@ function drawGame(tickFloat,dt=0) {
       const cx = sx - camX, cy = sy - camY;
       if (cx < -140 || cx > viewWidth + 140 || cy < -320 || cy > viewHeight + 140) continue;
       const meta = d.meta;
-      // seamless ground: diamond in the tile's own ground colour,
-      // expanded 1px so neighbouring diamonds share edges exactly
-      ctx.fillStyle = (meta && meta.ground) || '#b99a68';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - STEP_Y - 1); ctx.lineTo(cx + STEP_X + 1, cy);
-      ctx.lineTo(cx, cy + STEP_Y + 1); ctx.lineTo(cx - STEP_X - 1, cy);
-      ctx.closePath(); ctx.fill();
-      if (!isTall(meta)) drawSprite(meta, cx, cy + STEP_Y);
+      const snowGround = hd && [10,16,17,18].includes(game.mapIndex) && HD.regions['snow/ground/' + meta?.file];
+      if (snowGround || (hd && HD.regions['ground/' + meta?.file])) {
+        const left = cx - STEP_X - 2, top = cy - STEP_Y - 2;
+        drawHD(snowGround ? 'snow/ground/' + meta?.file : 'ground/' + meta?.file, left, top);
+        if (!snowGround) drawGroundEdges(d, left, top);
+        const phase = tickFloat / tickHz * 2 + (d.x + d.y) * .17;
+        const frame = Math.floor(phase);
+        if (HD.regions['water0/' + meta?.file]) {
+          ctx.globalAlpha = 1 - (phase - frame);
+          drawHD('water' + frame % 4 + '/' + meta.file, cx - STEP_X, cy - STEP_Y);
+          ctx.globalAlpha = phase - frame;
+          drawHD('water' + (frame + 1) % 4 + '/' + meta.file, cx - STEP_X, cy - STEP_Y);
+          ctx.globalAlpha = 1;
+        }
+      } else {
+        // Overlap classic ground diamonds by one pixel to close seams.
+        ctx.fillStyle = meta?.ground || '#b99a68';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - STEP_Y - 1); ctx.lineTo(cx + STEP_X + 1, cy);
+        ctx.lineTo(cx, cy + STEP_Y + 1); ctx.lineTo(cx - STEP_X - 1, cy);
+        ctx.closePath(); ctx.fill();
+        if (!isTall(meta)) drawSprite(meta, cx, cy + STEP_Y);
+      }
       if (L.HQ_CELLS.some(([hx, hy]) => hx === d.x && hy === d.y)) {
         ctx.strokeStyle = 'rgba(255,220,80,0.85)'; ctx.lineWidth = 3;
         ctx.beginPath();
@@ -688,11 +883,13 @@ function drawGame(tickFloat,dt=0) {
         ctx.lineTo(cx, cy + STEP_Y); ctx.lineTo(cx - STEP_X, cy);
         ctx.closePath(); ctx.stroke();
       }
+    } else if (d.kind === 'tracks') {
+      drawTreads(drawables, tickFloat, camX, camY);
     } else if (d.kind === 'tall') {
       const [sx, sy] = iso(d.x, d.y);
       const cx = sx - camX, cy = sy - camY;
       if (cx < -140 || cx > viewWidth + 140 || cy < -320 || cy > viewHeight + 140) continue;
-      drawSprite(d.meta, cx, cy + STEP_Y);
+      drawTerrain(d.meta, d.x, d.y, cx, cy + STEP_Y, hd);
     } else if (d.kind === 'enemy' || d.kind === 'player') {
       const ent = d.e;
       const v = d.v;
@@ -700,15 +897,33 @@ function drawGame(tickFloat,dt=0) {
       const set = d.kind === 'player'
         ? (faction === 'allies' ? 'playerAllies' : 'playerGerman')
         : (d.e.cls === 5 ? 'bomber' : 'enemy' + Math.min(d.e.cls, 4));
-      if (d.kind === 'player' && ent.shieldTimer > 0 && (game.tick % 2 === 0))
-        ctx.globalAlpha = 0.45;
       const rc = recoilFor(ent, d.kind === 'player' && v.progress < 1);
       const isPlayer = d.kind === 'player';
+      if (hd) {
+        const x = sx - camX, y = sy - camY;
+        if (v.progress < 1) {
+          const [fromX, fromY] = iso(ent.fromX, ent.fromY);
+          ctx.globalAlpha = .65 * Math.sin(Math.PI * v.progress);
+          drawHD('dust', (fromX+sx)/2 - camX - 23, (fromY+sy)/2 - camY - 16, 50, 35);
+          ctx.globalAlpha = 1;
+        }
+        if (rc.rec) {
+          const fade = rc.age / L.RECOIL_MS;
+          ctx.globalAlpha = .52 * (1 - fade);
+          drawHD('dust', x+rc.rec.muzzle.x-17, y+rc.rec.muzzle.y-20-fade*15, 34+fade*13, 35+fade*13);
+          ctx.globalAlpha = 1;
+        }
+      }
+      if (isPlayer && ent.shieldTimer > 0 && (game.tick % 2 === 0)) ctx.globalAlpha = 0.45;
       // Position interpolates, but the player sprite is selected directly from current facing.
       const visualHeading = isPlayer ? ent.heading : L.visualHeading(ent, v.progress, false);
       const sprites=isPlayer?(DATA.manifest.playerTiers?.[faction]?.[ent.upgrade]||DATA.manifest.tanks[set]):DATA.manifest.tanks[set];
-      const drawn = drawSprite(sprites[visualHeading],
-                               sx - camX + rc.x, sy - camY + STEP_Y + rc.y);
+      const meta = sprites[visualHeading];
+      const tx = sx - camX + rc.x, ty = sy - camY + STEP_Y + rc.y;
+      const key = hd && vehicleKey(meta,!isPlayer);
+      const vehicle = hd && HD.vehicles[key];
+      const drawn = vehicle ? drawHD(key, tx + vehicle[0], ty + vehicle[1]) :
+        drawSprite(meta, tx, ty, hd);
       const controls=isPlayer?playerInputs[game.players.indexOf(ent)]:null;
       if(isPlayer&&drawn&&(controls.drawnPlayer!==ent||controls.drawnHeading!==visualHeading||controls.drawnUpgrade!==ent.upgrade)){
         controls.drawnPlayer=ent;controls.drawnHeading=visualHeading;controls.drawnUpgrade=ent.upgrade;
@@ -734,14 +949,20 @@ function drawGame(tickFloat,dt=0) {
       const meta = DATA.manifest.items[d.it.kind] ||
                    DATA.manifest.items.gate ||
                    DATA.manifest.items.shield;
-      drawSprite(meta, sx - camX, sy - camY + STEP_Y);
+      drawSprite(meta, sx - camX, sy - camY + STEP_Y, hd);
     } else if (d.kind === 'shell') {
       drawShell(d.sh, d.v, tickFloat, camX, camY);
     } else if (d.kind === 'fx') {
       const [sx, sy] = iso(d.fx.x, d.fx.y);
       if (d.fx.kind === 'explosion') {
+        if (hd) {
+          const size = 42 + d.fx.t * 5;
+          ctx.globalAlpha = .64 - Math.min(.5,d.fx.t*.045);
+          drawHD('dust', sx - camX - size/2, sy - camY - size*.6 - d.fx.t*3, size, size);
+          ctx.globalAlpha = 1;
+        }
         const meta = DATA.manifest.fx['explosion' + Math.min(3, d.fx.t >> 1)];
-        drawSprite(meta, sx - camX, sy - camY + STEP_Y);
+        drawSprite(meta, sx - camX, sy - camY + STEP_Y, hd);
       }
     } else if (d.kind === 'collapse') {
       const [sx, sy] = iso(d.col.x, d.col.y);
@@ -750,20 +971,25 @@ function drawGame(tickFloat,dt=0) {
       // dust puff at the base, expanding and fading
       ctx.save();
       ctx.globalAlpha = d.anim.dustAlpha;
-      ctx.fillStyle = '#b8a888';
-      for (const [ox, oy, r] of [[-26, -4, 0.55], [0, 0, 0.8],
+      if (hd) {
+        const r = d.anim.dustRadius;
+        drawHD('dust', cx - r, cy + STEP_Y - r, 2*r, 1.35*r);
+      } else {
+        ctx.fillStyle = '#b8a888';
+        for (const [ox, oy, r] of [[-26, -4, 0.55], [0, 0, 0.8],
                                  [26, -4, 0.55], [-12, -10, 0.45],
                                  [14, -10, 0.45]]) {
-        ctx.beginPath();
-        ctx.ellipse(cx + ox, cy + STEP_Y + oy,
-                    d.anim.dustRadius * r, d.anim.dustRadius * r * 0.42,
-                    0, 0, Math.PI * 2);
-        ctx.fill();
+          ctx.beginPath();
+          ctx.ellipse(cx + ox, cy + STEP_Y + oy,
+                      d.anim.dustRadius * r, d.anim.dustRadius * r * 0.42,
+                      0, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
       // old wall sprite sinking into the rubble, fading out
       ctx.globalAlpha = d.anim.oldAlpha;
-      drawSprite(d.col.fromMeta, cx, cy + STEP_Y + d.anim.sinkPx);
+      drawTerrain(d.col.fromMeta, d.col.x, d.col.y, cx, cy + STEP_Y + d.anim.sinkPx, hd, true);
       ctx.globalAlpha = 1;
     } else if (d.kind === 'bomb') {
       const [sx, sy] = iso(d.b.x, d.b.y);
@@ -789,8 +1015,8 @@ function drawGame(tickFloat,dt=0) {
       ctx.strokeText(actor.id.toUpperCase(),x,labelY);
       ctx.fillStyle=actor.id==='p1'?'#77baff':'#ffda62';ctx.fillText(actor.id.toUpperCase(),x,labelY);
     }
-    drawCoopHUD();
-  }else drawHUD();
+    drawCoopHUD(hd);
+  }else drawHUD(hd);
 }
 
 function hudText(text,x,y,width,size=22){
@@ -798,8 +1024,18 @@ function hudText(text,x,y,width,size=22){
   if(ctx.measureText(text).width>width){ctx.font='bold 18px monospace';}
   ctx.fillText(text,x,y,width);
 }
-function drawCoopHUD(){
-  ctx.fillStyle='rgba(0,0,0,0.86)';ctx.fillRect(0,0,1600,176);
+function drawHDHudPlate(height) {
+  const grad = ctx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0,'#263832');
+  grad.addColorStop(1,'#172420');
+  ctx.fillStyle=grad;
+  ctx.fillRect(0,0,W,height);
+  ctx.fillStyle='#9d9269';
+  ctx.fillRect(0,height-2,W,2);
+}
+function drawCoopHUD(hd){
+  if (hd) drawHDHudPlate(176);
+  else {ctx.fillStyle='rgba(0,0,0,0.86)';ctx.fillRect(0,0,1600,176);}
   const danger=L.dangerActive(game);
   const stats=['SCORE '+game.score,'HIGH '+game.hiscore,'ENEMIES '+game.remaining,'AIR '+game.airstrikes,
     'UP PICKUPS '+game.upgradesThisLevel,game.hqDestroyed?'HQ LOST':danger?'DANGER!':'HQ SAFE'];
@@ -823,17 +1059,35 @@ function drawCoopHUD(){
   hudText('P1 WASD · Space/F fire · Q/E air   |   P2 arrows · Enter/Num0 fire · / air   |   Esc pause',24,1187,1552,22);
 }
 
-function drawHUD() {
-  ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(0, 0, W, HUD_H);
-  ctx.fillStyle = '#ffd94d'; ctx.font = 'bold 40px monospace';
-  ctx.textAlign = 'left';
-  ctx.fillText('SCORE ' + String(game.score).padStart(4, '0'), 36, 56);
-  ctx.fillText('HISCORE ' + String(game.hiscore).padStart(4, '0'), 470, 56);
-  ctx.fillStyle = '#fff'; ctx.font = 'bold 34px monospace';
-  ctx.fillText('ENEMY ' + game.remaining, 940, 56);
-  ctx.fillText('LIVES ' + game.lives, 1180, 56);
-  ctx.fillText('AIR ' + game.airstrikes, 1360, 56);
-  ctx.fillText('UP ' + game.upgradesThisLevel, 1500, 56);
+function drawHUD(hd) {
+  if (hd) {
+    drawHDHudPlate(HUD_H);
+    const fields = [
+      ['SCORE', String(game.score).padStart(4,'0')], ['HIGH SCORE', String(game.hiscore).padStart(4,'0')],
+      ['ENEMIES', game.remaining], ['LIVES', game.lives, '1up'], ['AIR', game.airstrikes, 'fire'],
+      ['UPGRADES', game.upgradesThisLevel, 'upgrade'],
+    ];
+    fields.forEach(([label,value,icon],i) => {
+      const x = 36 + i*260;
+      if (i) { ctx.fillStyle='#637267'; ctx.fillRect(x-18,18,1,59); }
+      if (icon) drawHD(DATA.manifest.items[icon].file,x+139,22,49,38);
+      ctx.textAlign='left'; ctx.font='700 17px '+UI.font; ctx.fillStyle='#d6c79e';
+      ctx.fillText(label,x,33);
+      ctx.font='700 34px '+UI.font; ctx.fillStyle='#f5efe0';
+      ctx.fillText(String(value),x,72);
+    });
+  } else {
+    ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(0, 0, W, HUD_H);
+    ctx.fillStyle = '#ffd94d'; ctx.font = 'bold 40px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCORE ' + String(game.score).padStart(4, '0'), 36, 56);
+    ctx.fillText('HISCORE ' + String(game.hiscore).padStart(4, '0'), 470, 56);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 34px monospace';
+    ctx.fillText('ENEMY ' + game.remaining, 940, 56);
+    ctx.fillText('LIVES ' + game.lives, 1180, 56);
+    ctx.fillText('AIR ' + game.airstrikes, 1360, 56);
+    ctx.fillText('UP ' + game.upgradesThisLevel, 1500, 56);
+  }
   const statuses = ['HP ' + game.player.hp + '/' + game.player.maxHp, 'LEVEL ' + game.upgrade + '/4'];
   for (const [label, timer] of [['FREEZE', game.freezeTimer], ['POWER', game.powerTimer],
     ['SHIELD', game.player.shieldTimer], ['GATE', game.gateTimer], ['SPEED', game.player.speedTimer]])
@@ -852,7 +1106,12 @@ function drawHUD() {
   }
   ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.font = '24px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('Arrows/WASD move · Space fire · Alt airstrike · Esc pause · N smooth · F9 save log',
+  if (hd) {
+    ctx.fillStyle='#192521'; ctx.fillRect(0,H-46,W,46);
+    ctx.fillStyle='#ddd7c3'; ctx.font='20px '+UI.font;
+  }
+  ctx.fillText(hd ? 'Arrows / WASD move    ·    Space fire    ·    Alt airstrike    ·    Esc pause'
+               : 'Arrows/WASD move · Space fire · Alt airstrike · Esc pause · N smooth · F9 save log',
                W / 2, H - 24);
 }
 
@@ -878,6 +1137,17 @@ function rr(x, y, w, h, r) {
   ctx.closePath();
 }
 function backdrop() {
+  if (hdEnabled()) {
+    ctx.imageSmoothingEnabled = true;
+    drawHD('menu', 0, 0, W, H);
+    const shade = ctx.createLinearGradient(0, 0, 0, H);
+    shade.addColorStop(0, 'rgba(16,24,21,.84)');
+    shade.addColorStop(.55, 'rgba(16,24,21,.76)');
+    shade.addColorStop(1, 'rgba(16,24,21,.93)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
   const bg = images[DATA.manifest.screens.eurmap.file];
   ctx.fillStyle = '#0a0f05'; ctx.fillRect(0, 0, W, H);
   if (bg && bg.complete) {
@@ -1021,9 +1291,25 @@ const MENU_ITEMS = [
 function drawMenu() {
   backdrop();
   uiBegin();
-  titleBlock('HD REMAKE', 'BATTLE EUROPE', 'Isometric tank warfare · 20 levels');
+  const hd = hdEnabled();
+  if (hd) {
+    for (const [side,heading,x] of [['allies',0,115],['german',1,1155]]) {
+      const meta = DATA.manifest.playerTiers[side][3][heading];
+      const width = 330, height = width * meta.h / meta.w;
+      drawHD('portrait/' + meta.file, x, 740 - height, width, height);
+    }
+  }
+  titleBlock(hd ? 'BATTLE EUROPE' : 'HD REMAKE', hd ? 'TANK ARENA HD' : 'BATTLE EUROPE',
+             'Isometric tank warfare · 20 levels');
   menuLayout().forEach((r, i) =>
     drawButton(r, MENU_ITEMS[i][0], MENU_ITEMS[i][1], i === menuSel));
+  if (images[HD?.atlas.file]?.complete) {
+    const {x,y,w,h} = themeButton;
+    rr(x,y,w,h,9); ctx.fillStyle='#23332c'; ctx.fill();
+    ctx.strokeStyle='#ae9b70'; ctx.lineWidth=2; ctx.stroke();
+    ctx.textAlign='center'; ctx.fillStyle='#eee5cb'; ctx.font='700 23px '+UI.font;
+    ctx.fillText(hd ? 'Tank Arena HD    ·    T switches theme' : 'Classic    ·    T switches theme',x+w/2,y+37);
+  }
   footerHint('↑ ↓ / W S select · Enter confirm · Click works too');
   uiEnd();
 }
@@ -1067,7 +1353,7 @@ function drawHelp() {
   drawPanel(100, 370, 1400, 530);
   guide.forEach(([kind, effect, condition], i) => {
     const x = 132 + Math.floor(i / 6) * 700, y = 392 + (i % 6) * 83;
-    drawSprite(DATA.manifest.items[kind], x + 44, y + 68);
+    drawSprite(DATA.manifest.items[kind], x + 44, y + 68, hdEnabled());
     ctx.textAlign = 'left'; ctx.fillStyle = UI.gold; ctx.font = '700 27px ' + UI.font;
     ctx.fillText(ITEM_LABELS[kind], x + 108, y + 20);
     ctx.fillStyle = UI.text; ctx.font = '500 22px ' + UI.font;
@@ -1119,9 +1405,11 @@ function drawFaction() {
     // large sharp tank sprite
     const meta = DATA.manifest.tanks[info[i].set][3];
     const im = images[meta.file];
-    if (im && im.complete) {
+    const tw = 360, th = tw * meta.h / meta.w;
+    if (hdEnabled()) {
+      drawHD('portrait/' + meta.file, r.x + (r.w - tw) / 2, r.y + 78, tw, th);
+    } else if (im && im.complete) {
       ctx.imageSmoothingEnabled = false;
-      const tw = 360, th = tw * meta.h / meta.w;
       ctx.drawImage(im, r.x + (r.w - tw) / 2, r.y + 78, tw, th);
       ctx.imageSmoothingEnabled = smooth;
     }
@@ -1340,6 +1628,7 @@ loadImages(() => requestAnimationFrame(frame));
 // Test hook (headless flow tests): read-only view of flow state.
 window.BE_SHELL_PROFILE = shellVisualProfile;
 window.BE_FLOW = { get screen() { return screen; },
+                   get theme() { return hdEnabled() ? 'hd' : 'classic'; },
                    get game() { return game; },
                    get selectedMode(){return selectedMode;},get modeMenuSel(){return modeMenuSel;},get ready(){return ready.slice();},
                    get faction() { return faction; },

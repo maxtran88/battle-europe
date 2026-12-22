@@ -1,0 +1,29 @@
+Tank Arena HD — Missing prop classification
+Worktree: feature/tank-arena-hd
+Scope: 237 remaining tall-prop Classic slots from the all-level HD audit. Classification uses sprite pixels and active cell usage plus reachable BLD damage states in levels 1–20.
+
+Summary table
+Group | slots | active maps | map numbers | likely relationship / variant notes
+---|---:|---:|---|---
+Buildings | 17 | 12 | 4, 5, 6, 7, 8, 11, 12, 13, 14, 16, 17, 19 | House/civic silhouettes and ruin forms; families 591/593–595, 734–738, 742, 749–751, 814–817. Each sprite is a complete Classic tile image; map compounds are made from adjacent placements.
+Towers | 8 | 13 | 4, 5, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 19 | Distinct vertical landmarks: 440 wooden tower, 524 watchtower, 583–587 brick tower/spire family, 748 spired ruin. Treat 583–587 and 440/524 as separate design families.
+HQ-special ruins | 4 | 4 | 11, 17, 18, 19 | 744–747 are four charred/snowy building orientations/variants. They do not occupy the game’s fixed HQ cells in sampled maps; likely general ruins, HQ association unconfirmed.
+Trees | 10 | 6 | 2, 3, 11, 17, 18, 19 | 347–351 bare trunks/orientations, 354 large dead tree, 612–615 burnt/dead tree variants. These are single-cell tree sprites, not multi-cell assemblies.
+Walls and barricades | 111 | 16 | 2, 3, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 | 317–318 sandbag lines; 355–360 hedge/stone blocks; 371–390, 409/412, 442–452, 531–544, 551–562, 616–625, 649–657, 686–695, 704–711 and 794–795 are wall face/end/corner or damaged variants. Many assemble into continuous multi-cell runs; preserve axis, end, corner and damage states.
+Fences | 22 | 10 | 5, 7, 8, 9, 10, 12, 13, 14, 15, 16 | 362–368, 432–433 and 514–530 are rail/wire/picket fence orientations and junction/end variants. Adjacent cells form one continuous fence line.
+Rocks and earth | 12 | 8 | 2, 3, 4, 5, 12, 13, 15, 16 | 196–197 mound variants; 361/392/394–395/397/424–426/429–430 are stone, rubble or rounded obstacle piles. Provisional visual grouping; use per-slot pixel appearance on the sheet.
+Water props | 2 | 3 | 17, 18, 19 | 255 and 257 are paired shoreline/ice-edge terrain pieces, opposite orientations; keep water boundary alignment.
+Other industrial props | 51 | 15 | 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 | Remaining slots are mostly X-braced crates, storage boxes, machinery and container variants. Families 263–311, 383–389, 454/477, 564/566, 626–631, 659, 696/697, 712/713/715/717, 764–769, 777. Family members are palette, face, orientation or damaged variants; not all are parts of a single assembled object.
+
+Slot membership (slot IDs omit the common tile-s prefix):
+Buildings: 591,593,594,595,734,735,736,737,738,742,749,750,751,814,815,816,817
+Towers: 440,524,583,584,585,586,587,748
+HQ-special ruins: 744,745,746,747
+Trees: 347,348,349,350,351,354,612,613,614,615
+Walls and barricades: 317,318,355,356,357,358,359,360,371,372,373,374,375,376,377,378,379,380,381,382,383,384,385,386,387,388,389,390,409,412,442,443,444,445,446,447,448,449,450,451,452,531,532,533,534,535,536,537,538,539,540,541,542,543,544,551,552,553,554,555,556,557,558,559,560,561,562,606,607,608,609,610,616,617,618,619,620,621,622,623,624,625,649,650,651,652,653,654,655,656,657,686,687,688,689,690,691,692,693,694,695,704,705,706,707,708,709,710,711,794,795
+Fences: 362,363,364,365,366,368,432,433,514,515,516,517,519,521,522,523,525,526,527,528,529,530
+Rocks and earth: 196,197,361,392,394,395,397,424,425,426,429,430
+Water props: 255,257
+Other industrial props: 263,264,265,266,267,268,278,279,280,281,282,283,287,288,289,290,291,292,293,294,295,302,306,307,309,310,311,454,477,564,566,626,627,628,629,630,631,659,696,697,712,713,715,717,764,765,766,767,768,769,777
+
+Assembly caveat: the Classic slots are 108px-wide tile renders with baked ground contact; families are inferred from the sprite pixels and active map adjacency. Continuous walls/fences are explicit line assemblies. Building sprites generally appear as whole per-cell silhouettes. The four 744–747 ruins are not confirmed HQ parts.
