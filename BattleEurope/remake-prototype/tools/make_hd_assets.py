@@ -29,7 +29,8 @@ SHEETS = {'TERRAIN':('SPRITE-TERRAIN-HD-V2.webp',950),
           'PROPS-WALLS':('TankArenaHD-PROPS-WALLS.webp',1600),
           'PROPS-BUILDINGS':('TankArenaHD-PROPS-BUILDINGS.webp',1600),
           'PROPS-INDUSTRIAL':('TankArenaHD-PROPS-INDUSTRIAL.webp',1408),
-          'PROPS-NATURE':('TankArenaHD-PROPS-NATURE.webp',1792)}
+          'PROPS-NATURE':('TankArenaHD-PROPS-NATURE.webp',1792),
+          'HQ-EAGLE':('TankArenaHD-HQ-EAGLE.webp',1840)}
 PALMS = ((48,3,306,408),(412,3,681,408),(790,3,1047,408),(48,418,306,824))
 TREES = {'pine':(720,447,890,815),'pine2':(888,479,1096,815),
          'tree':(201,495,464,815),'tree2':(451,488,736,815)}
@@ -458,6 +459,7 @@ def main():
     palms = [crop(palm_sheet,box)[0] for box in PALMS]
     sandbag_sheet = load_sheet('SANDBAG-TOWER')
     snow = load_sheet('SNOW')
+    hq_eagle = load_sheet('HQ-EAGLE')
     wall_crops = wall_textures(load_sheet('WALLS-THIN'),sandbag_sheet,source_xy)
     fence_crops = fence_textures(load_sheet('FENCES'),sandbag_sheet,source_xy,crop)
     props = {name:crop(terrain,box)[0] for name,box in TERRAIN.items()}
@@ -752,6 +754,13 @@ def main():
                     sprites[fence_key(kind,dirs,'damaged')]=fence_art(kind,dirs,muse_fence_crops,damaged=True)
             else:
                 sprites[file]=fit_prop(image,meta,flip)
+    split=hq_eagle.width//2
+    assert hq_eagle.width%2==0
+    eagle_left=hq_eagle.crop((0,0,split,hq_eagle.height)).resize((108,135),LANCZOS).crop((0,24,108,135))
+    eagle_right=hq_eagle.crop((split,0,hq_eagle.width,hq_eagle.height)).resize((108,135),LANCZOS)
+    assert eagle_left.size==(108,111) and eagle_right.size==(108,135)
+    sprites['tile-26.png']=eagle_left
+    sprites['tile-27.png']=eagle_right
     atlas = Image.new('RGBA',(2560,8192))
     regions = {}
     x=y=2

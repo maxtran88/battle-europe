@@ -146,6 +146,21 @@ test('snow campaign maps use preloaded snow ground and matching approved props',
   assert.ok(b.draws.at(-1)?.region?.startsWith('snow/sandbag/'),'winter sandbag uses joined snow surface');
 });
 
+test('HD HQ uses both approved eagle halves at the Classic footprints across both campaigns', () => {
+  const b=hd(), art=b.evaluate('HD');
+  assert.deepEqual(plain(b.evaluate('L.HQ_CELLS')),[[30,15],[31,15],[30,16],[31,16]]);
+  for(const [file,size] of [['tile-26.png',[108,111]],['tile-27.png',[108,135]]])
+    assert.deepEqual(Array.from(art.regions[file].slice(2)),size,file);
+  for(const side of ['allies','german']) for(let level=0;level<20;level++) {
+    b.evaluate(`faction='${side}';selectedMode='single';level=${level};startGame()`);
+    assert.equal(b.evaluate('game.tiles[game.cells[15*32+31]].file'),'tile-27.png',`${side} ${level+1} HQ right`);
+    assert.equal(b.evaluate('game.tiles[game.cells[16*32+30]].file'),'tile-26.png',`${side} ${level+1} HQ left`);
+    b.draws.length=0;
+    b.evaluate('drawTerrain(game.tiles[game.cells[15*32+31]],31,15,100,100,true)');
+    assert.equal(b.draws.at(-1)?.region,'tile-27.png',`${side} ${level+1} HD HQ render`);
+  }
+});
+
 test('every unsupported tall prop falls back to its preloaded Classic sprite', () => {
   const b=hd();
   b.evaluate('startGame()');
