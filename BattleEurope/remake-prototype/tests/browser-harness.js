@@ -31,7 +31,7 @@ module.exports=function boot(options={}){
   sandbox.window=sandbox;vm.createContext(sandbox);
   if(options.html){
     for(const match of fs.readFileSync(options.html,'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(match[1],sandbox);
-  }else for(const file of ['assets/data.js','assets/tank-arena-hd.js','js/input.js','js/logic.js','js/debuglog.js','js/audio.js','js/main.js'])
+  }else for(const file of ['assets/data.js','assets/tank-arena-hd.js','js/input.js','js/logic.js','js/debuglog.js','js/audio.js','js/neon.js','js/main.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),sandbox,{filename:file});
   const fileNames=new Map(Object.entries(sandbox.BE_ASSETS||{}).map(([file,src])=>[src,file]));
   const regions=new Map(Object.entries(sandbox.BE_HD?.regions||{}).map(([key,rect])=>[rect.join(','),key]));

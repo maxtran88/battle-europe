@@ -23,6 +23,10 @@ test('theme switch works by keyboard and mouse, persists, and supports a URL ove
   assert.equal(boot({storage:b.storage}).flow.theme,'hd');
   assert.equal(boot({storage:b.storage,search:'?theme=classic'}).flow.theme,'classic');
   b.click(1275,77);
+  assert.equal(b.flow.theme,'neon');
+  assert.equal(boot({storage:b.storage}).flow.theme,'neon');
+  assert.equal(boot({search:'?theme=neon'}).flow.theme,'neon');
+  b.click(1275,77);
   assert.equal(b.flow.theme,'classic');
 });
 

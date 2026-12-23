@@ -16,9 +16,14 @@ const DATA = window.BE_DATA, L = window.BE_LOGIC;
 const params = new URLSearchParams(location.search);
 const tickHz = parseFloat(params.get('tick')) || L.CONFIG.tickHz;
 const HD = window.BE_HD;
+const THEMES = ['classic', 'hd', 'neon'];
 let theme = 'classic';
-try { if (localStorage.getItem('be-theme') === 'hd') theme = 'hd'; } catch {}
-if (['hd', 'classic'].includes(params.get('theme'))) theme = params.get('theme');
+try {
+  const saved = localStorage.getItem('be-theme');
+  if (THEMES.includes(saved)) theme = saved;
+} catch {}
+if (THEMES.includes(params.get('theme'))) theme = params.get('theme');
+const neonEnabled = () => theme === 'neon';
 
 const images = {};
 function loadImages(done) {
@@ -26,6 +31,7 @@ function loadImages(done) {
   const walk = o => { if (o && typeof o === 'object') {
     if (o.file) files.add(o.file); else Object.values(o).forEach(walk); } };
   walk(DATA.manifest);
+  walk(BE_NEON);
   walk(HD?.atlas);
   for (const level of DATA.levels || []) walk(level.tiles);
   let left = files.size;
@@ -39,6 +45,9 @@ function loadImages(done) {
 
 let screen = 'menu'; // menu|help|faction|password|europe|copyprot|playing|paused|won|lost|top10|exit
 let menuSel = 0, factionSel = 0, faction = 'allies';
+const factionName = side => neonEnabled() ? BE_NEON.names[side] : side.toUpperCase();
+const hqName = () => neonEnabled() ? 'energy core' : 'HQ';
+const enemyFaction = () => faction === 'allies' ? 'german' : 'allies';
 let helpReturn = 'menu';
 let selectedMode = 'single', modeMenuSel = 0, ready = [false,false], readyOrigin = 'faction';
 let releasedFrames = 0, pageFocused = true, runId = 0;
@@ -64,6 +73,7 @@ const lastTread = new WeakMap();
 const ITEM_LABELS = { '1up': 'Extra life', bomb: 'Diamond bomb', fire: 'Airstrike +1',
   time: 'Freeze', pow: 'Power', shield: 'Shield', gate: 'HQ gate',
   speed: 'Speed', score5: 'Score +5', score10: 'Score +10', upgrade: 'Upgrade' };
+const itemLabel = kind => kind === 'gate' && neonEnabled() ? 'Energy core gate' : ITEM_LABELS[kind];
 let pickupNotice = null;
 function fireOnKeyDown(slot = 0) {
   const shot = L.firePlayer(game, game.players[slot]);
@@ -78,9 +88,9 @@ function playEvents(events) {
     if (e.kind === 'death' || e.kind === 'respawn') fencePlayer(slot);
     if (e.kind === 'item' || e.kind === 'noAirstrike') {
       const notice = { player: game.players[slot], label: e.kind === 'item' ?
-        'Picked up: ' + ITEM_LABELS[e.item] : 'No airstrikes', until: performance.now()+2000 };
+        'Picked up: ' + itemLabel(e.item) : 'No airstrikes', until: performance.now()+2000 };
       if (controls) controls.notice = notice;
-      if (game.mode === 'single') pickupNotice = {...notice,label:ITEM_LABELS[e.item]};
+      if (game.mode === 'single') pickupNotice = {...notice,label:itemLabel(e.item)};
     }
     if (['moveBlocked','fire','item','playerHit','death','respawnWait','noAirstrike','airstrike','hq'].includes(e.kind)) {
       const {kind,ent,type,...detail}=e;
@@ -363,8 +373,8 @@ function menuLayout() {
 }
 const themeButton = { x: 1030, y: 48, w: 490, h: 58 };
 function toggleTheme() {
-  if (!images[HD?.atlas.file]?.complete) return;
-  theme = theme === 'classic' ? 'hd' : 'classic';
+  const choices = images[HD?.atlas.file]?.complete ? THEMES : ['classic', 'neon'];
+  theme = choices[(choices.indexOf(theme) + 1) % choices.length];
   try { localStorage.setItem('be-theme', theme); } catch {}
 }
 function factionLayout() {
@@ -449,7 +459,7 @@ canvas.addEventListener('mousemove', e => {
   [mouseX, mouseY] = canvasPos(e);
   let hover = false;
   if (screen === 'menu') {
-    hover = inRect(mouseX, mouseY, themeButton) && !!images[HD?.atlas.file];
+    hover = inRect(mouseX, mouseY, themeButton);
     menuLayout().forEach((r, i) => {
       if (inRect(mouseX, mouseY, r)) { menuSel = i; hover = true; } });
   } else if (screen === 'mode')
@@ -527,7 +537,13 @@ function drawHD(key, x, y, w, h) {
   ctx.drawImage(images[HD.atlas.file], ...region, x, y, w ?? region[2], h ?? region[3]);
   return true;
 }
-function drawSprite(meta, cx, bottomY, hd = false) {
+function availableArt(original, replacement) {
+  return replacement && images[replacement.file]?.complete && images[replacement.file].naturalWidth !== 0
+    ? replacement : original;
+}
+
+function drawSprite(meta, cx, bottomY, hd = false, replacement) {
+  meta = availableArt(meta, replacement);
   if (!meta) return;
   const w = meta.w * SPRITE_SCALE, h = meta.h * SPRITE_SCALE;
   // meta.anchor: native px from sprite top to diamond bottom-tip line
@@ -536,7 +552,16 @@ function drawSprite(meta, cx, bottomY, hd = false) {
   if (hd && drawHD(meta.file, cx - w / 2, top, w, h)) return true;
   const im = images[meta.file];
   if (!im || !im.complete) return;
-  ctx.drawImage(im, cx - w / 2, top, w, h);
+  const left = (meta.left ?? meta.w / 2) * SPRITE_SCALE;
+  if (meta.flip) {
+    ctx.save();
+    ctx.translate(cx, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(im, -left, top, w, h);
+    ctx.restore();
+  } else if (meta.source) {
+    ctx.drawImage(im, ...meta.source, cx - left, top, w, h);
+  } else ctx.drawImage(im, cx - left, top, w, h);
   return true;
 }
 
@@ -648,6 +673,12 @@ function drawTerrain(meta, x, y, cx, bottomY, hd, damaged = false) {
  * duration (logic.js interpPos), so motion is continuous at rAF rate
  * while logic speeds stay faithful. tickFloat = fractional logic time. */
 const SCREEN_DIR = [[1, 0.5], [-1, 0.5], [-1, -0.5], [1, -0.5]]; // iso dirs
+function neonVehicle(ent, heading, player) {
+  if (!neonEnabled()) return;
+  return player ? BE_NEON.players[faction][ent.upgrade]?.[heading] :
+    BE_NEON.enemies[enemyFaction()][ent.cls]?.[heading];
+}
+
 const GROUND_EDGES = [[-1,0],[1,0],[0,-1],[0,1]];
 function drawGroundEdges(d, left, top) {
   const material = HD.ground[d.meta?.file];
@@ -689,9 +720,10 @@ function drawTreads(drawables, tickFloat, camX, camY) {
   ctx.restore();
 }
 function tankMuzzle(ent, heading, owner) {
-  const meta = owner === 'player' ? DATA.manifest.playerTiers[faction][ent.upgrade][heading] :
+  const classic = owner === 'player' ? DATA.manifest.playerTiers[faction][ent.upgrade][heading] :
     DATA.manifest.tanks['enemy' + Math.min(ent.cls, 4)][heading];
-  const vehicle = hdEnabled() && HD.vehicles[vehicleKey(meta, owner !== 'player')];
+  const meta = availableArt(classic, neonVehicle(ent, heading, owner === 'player'));
+  const vehicle = hdEnabled() && HD.vehicles[vehicleKey(classic, owner !== 'player')];
   if (vehicle) return { x: vehicle[2], y: STEP_Y + vehicle[3] };
   return { x: (meta.muzzle[0] - meta.w / 2) * SPRITE_SCALE,
     y: STEP_Y + (meta.muzzle[1] - (meta.anchor || meta.h)) * SPRITE_SCALE };
@@ -705,7 +737,9 @@ function drawShell(sh, v, tickFloat, camX, camY) {
   const shooter = game.mode === 'single' ? game.player :
     game.players.find(p => p.id === sh.shooterId && p.lifeId === sh.lifeId && p.alive);
   const powered = sh.owner === 'player' && (shooter ? shooter.powerTimer > 0 : game.tick < sh.powerUntilTick);
-  const profile = shellVisualProfile(sh.type, powered);
+  const damage = sh.type * (powered ? 2 : 1);
+  const profile = availableArt(shellVisualProfile(sh.type, powered),
+    neonEnabled() && BE_NEON.shells[sh.owner === 'player' ? faction : enemyFaction()][damage]);
   const im = images[profile.file];
   if (!im || !im.complete) return;
   ctx.save();
@@ -789,6 +823,7 @@ function computeCoopCamera(g,tickFloat,dt,previous,bounds){
 }
 function drawGame(tickFloat,dt=0) {
   const multi=game.mode==='multi';
+  const skin = neonEnabled() ? BE_NEON.sprites : null;
   const hd = hdEnabled();
   ctx.imageSmoothingEnabled = hd || smooth;
   const p=game.players[0],pv=L.interpPos(p,tickFloat),[pcx,pcy]=iso(pv.x,pv.y);
@@ -874,7 +909,7 @@ function drawGame(tickFloat,dt=0) {
         ctx.moveTo(cx, cy - STEP_Y - 1); ctx.lineTo(cx + STEP_X + 1, cy);
         ctx.lineTo(cx, cy + STEP_Y + 1); ctx.lineTo(cx - STEP_X - 1, cy);
         ctx.closePath(); ctx.fill();
-        if (!isTall(meta)) drawSprite(meta, cx, cy + STEP_Y);
+        if (!isTall(meta)) drawSprite(meta, cx, cy + STEP_Y, false, skin?.[meta?.sprite]);
       }
       if (L.HQ_CELLS.some(([hx, hy]) => hx === d.x && hy === d.y)) {
         ctx.strokeStyle = 'rgba(255,220,80,0.85)'; ctx.lineWidth = 3;
@@ -889,7 +924,10 @@ function drawGame(tickFloat,dt=0) {
       const [sx, sy] = iso(d.x, d.y);
       const cx = sx - camX, cy = sy - camY;
       if (cx < -140 || cx > viewWidth + 140 || cy < -320 || cy > viewHeight + 140) continue;
-      drawTerrain(d.meta, d.x, d.y, cx, cy + STEP_Y, hd);
+      if (skin) {
+        const replacement = BE_NEON.cores[faction][d.meta.sprite] || skin[d.meta.sprite];
+        drawSprite(d.meta, cx, cy + STEP_Y, false, replacement);
+      } else drawTerrain(d.meta, d.x, d.y, cx, cy + STEP_Y, hd);
     } else if (d.kind === 'enemy' || d.kind === 'player') {
       const ent = d.e;
       const v = d.v;
@@ -923,7 +961,7 @@ function drawGame(tickFloat,dt=0) {
       const key = hd && vehicleKey(meta,!isPlayer);
       const vehicle = hd && HD.vehicles[key];
       const drawn = vehicle ? drawHD(key, tx + vehicle[0], ty + vehicle[1]) :
-        drawSprite(meta, tx, ty, hd);
+        drawSprite(meta, tx, ty, hd, neonVehicle(ent, visualHeading, isPlayer));
       const controls=isPlayer?playerInputs[game.players.indexOf(ent)]:null;
       if(isPlayer&&drawn&&(controls.drawnPlayer!==ent||controls.drawnHeading!==visualHeading||controls.drawnUpgrade!==ent.upgrade)){
         controls.drawnPlayer=ent;controls.drawnHeading=visualHeading;controls.drawnUpgrade=ent.upgrade;
@@ -949,7 +987,7 @@ function drawGame(tickFloat,dt=0) {
       const meta = DATA.manifest.items[d.it.kind] ||
                    DATA.manifest.items.gate ||
                    DATA.manifest.items.shield;
-      drawSprite(meta, sx - camX, sy - camY + STEP_Y, hd);
+      drawSprite(meta, sx - camX, sy - camY + STEP_Y, hd, skin?.[meta?.file]);
     } else if (d.kind === 'shell') {
       drawShell(d.sh, d.v, tickFloat, camX, camY);
     } else if (d.kind === 'fx') {
@@ -962,7 +1000,7 @@ function drawGame(tickFloat,dt=0) {
           ctx.globalAlpha = 1;
         }
         const meta = DATA.manifest.fx['explosion' + Math.min(3, d.fx.t >> 1)];
-        drawSprite(meta, sx - camX, sy - camY + STEP_Y, hd);
+        drawSprite(meta, sx - camX, sy - camY + STEP_Y, hd, skin?.[meta?.file]);
       }
     } else if (d.kind === 'collapse') {
       const [sx, sy] = iso(d.col.x, d.col.y);
@@ -989,7 +1027,8 @@ function drawGame(tickFloat,dt=0) {
       ctx.restore();
       // old wall sprite sinking into the rubble, fading out
       ctx.globalAlpha = d.anim.oldAlpha;
-      drawTerrain(d.col.fromMeta, d.col.x, d.col.y, cx, cy + STEP_Y + d.anim.sinkPx, hd, true);
+      if (skin) drawSprite(d.col.fromMeta, cx, cy + STEP_Y + d.anim.sinkPx, false, skin[d.col.fromMeta.sprite]);
+      else drawTerrain(d.col.fromMeta, d.col.x, d.col.y, cx, cy + STEP_Y + d.anim.sinkPx, hd, true);
       ctx.globalAlpha = 1;
     } else if (d.kind === 'bomb') {
       const [sx, sy] = iso(d.b.x, d.b.y);
@@ -1011,7 +1050,9 @@ function drawGame(tickFloat,dt=0) {
       ctx.beginPath();ctx.ellipse(x,y+20*coopView.z,44*coopView.z,20*coopView.z,0,0,Math.PI*2);ctx.stroke();
       ctx.textAlign='center';ctx.font='bold 22px monospace';ctx.lineWidth=5;ctx.strokeStyle='#10160c';
       const sprites=DATA.manifest.playerTiers?.[faction]?.[actor.upgrade]||DATA.manifest.tanks[faction==='allies'?'playerAllies':'playerGerman'];
-      const labelY=y-(sprites[actor.heading].h*3-27+11)*coopView.z-8;
+      const skin = availableArt(null, neonVehicle(actor, actor.heading, true));
+      const spriteHeight = skin ? (skin.anchor || skin.h) : sprites[actor.heading].h;
+      const labelY=y-(spriteHeight*3-27+11)*coopView.z-8;
       ctx.strokeText(actor.id.toUpperCase(),x,labelY);
       ctx.fillStyle=actor.id==='p1'?'#77baff':'#ffda62';ctx.fillText(actor.id.toUpperCase(),x,labelY);
     }
@@ -1038,7 +1079,7 @@ function drawCoopHUD(hd){
   else {ctx.fillStyle='rgba(0,0,0,0.86)';ctx.fillRect(0,0,1600,176);}
   const danger=L.dangerActive(game);
   const stats=['SCORE '+game.score,'HIGH '+game.hiscore,'ENEMIES '+game.remaining,'AIR '+game.airstrikes,
-    'UP PICKUPS '+game.upgradesThisLevel,game.hqDestroyed?'HQ LOST':danger?'DANGER!':'HQ SAFE'];
+    'UP PICKUPS '+game.upgradesThisLevel,game.hqDestroyed?hqName().toUpperCase()+' LOST':danger?'DANGER!':hqName().toUpperCase()+' SAFE'];
   ctx.fillStyle='#ffd94d';stats.forEach((t,i)=>hudText(t,16+i*264,32,248));
   game.players.forEach((p,i)=>{
     const x=16+i*792;ctx.strokeStyle=i===0?'#77baff':'#ffda62';ctx.lineWidth=2;ctx.strokeRect(x,48,776,96);
@@ -1299,28 +1340,27 @@ function drawMenu() {
       drawHD('portrait/' + meta.file, x, 740 - height, width, height);
     }
   }
-  titleBlock(hd ? 'BATTLE EUROPE' : 'HD REMAKE', hd ? 'TANK ARENA HD' : 'BATTLE EUROPE',
+  titleBlock(hd ? 'BATTLE EUROPE' : 'HD REMAKE', hd ? 'TANK ARENA HD' : neonEnabled() ? 'NEON STRIKE' : 'BATTLE EUROPE',
              'Isometric tank warfare · 20 levels');
   menuLayout().forEach((r, i) =>
-    drawButton(r, MENU_ITEMS[i][0], MENU_ITEMS[i][1], i === menuSel));
-  if (images[HD?.atlas.file]?.complete) {
-    const {x,y,w,h} = themeButton;
-    rr(x,y,w,h,9); ctx.fillStyle='#23332c'; ctx.fill();
-    ctx.strokeStyle='#ae9b70'; ctx.lineWidth=2; ctx.stroke();
-    ctx.textAlign='center'; ctx.fillStyle='#eee5cb'; ctx.font='700 23px '+UI.font;
-    ctx.fillText(hd ? 'Tank Arena HD    ·    T switches theme' : 'Classic    ·    T switches theme',x+w/2,y+37);
-  }
+    drawButton(r, MENU_ITEMS[i][0], MENU_ITEMS[i][1].replace('HQ', hqName()), i === menuSel));
+  const {x,y,w,h} = themeButton;
+  rr(x,y,w,h,9); ctx.fillStyle='#23332c'; ctx.fill();
+  ctx.strokeStyle='#ae9b70'; ctx.lineWidth=2; ctx.stroke();
+  ctx.textAlign='center'; ctx.fillStyle='#eee5cb'; ctx.font='700 23px '+UI.font;
+  const name = hd ? 'Tank Arena HD' : neonEnabled() ? 'Neon Strike' : 'Classic';
+  ctx.fillText(name + '    ·    T switches theme',x+w/2,y+37);
   footerHint('↑ ↓ / W S select · Enter confirm · Click works too');
   uiEnd();
 }
 function drawModeMenu(){
   backdrop();uiBegin();titleBlock('CAMPAIGN',selectedMode==='multi'?'MULTI':'SINGLE','Choose a new campaign or enter a level passcode');
-  const items=[['NEW GAME','Choose Allies or German'],['PASSWORD','Start this mode at a passcode level'],['BACK','Return to SINGLE / MULTI']];
+  const items=[['NEW GAME',neonEnabled() ? 'Choose a faction' : 'Choose Allies or German'],['PASSWORD','Start this mode at a passcode level'],['BACK','Return to SINGLE / MULTI']];
   modeLayout().forEach((r,i)=>drawButton(r,...items[i],i===modeMenuSel));
   footerHint('Arrows / WASD select · Enter confirm · Esc back');uiEnd();
 }
 function drawReady(){
-  backdrop();uiBegin();titleBlock('LOCAL CO-OP','TWO PLAYERS',faction.toUpperCase()+' · Level '+(level+1)+' · Shared HQ, score and AIR');
+  backdrop();uiBegin();titleBlock('LOCAL CO-OP','TWO PLAYERS',factionName(faction)+' · Level '+(level+1)+' · Shared '+hqName()+', score and AIR');
   const lines=[['P1 · BLUE','WASD move · Space / F fire','Q / E airstrike'],['P2 · GOLD','Arrows / numpad move · Enter / Num0 fire','/ or NumDecimal airstrike · Backslash fires too']];
   lines.forEach((row,i)=>{
     const x=i===0?210:850;drawPanel(x,390,540,390);ctx.textAlign='center';ctx.fillStyle=i===0?'#77baff':'#ffda62';ctx.font='800 38px '+UI.font;
@@ -1343,8 +1383,8 @@ function drawHelp() {
     ['fire', '+1 shared AIR in MULTI.', 'Strike a 17 × 5 area ahead of its user.'],
     ['time', 'Stops enemies + spawning for ' + seconds(L.CONFIG.freezeTicks) + '.', 'Shells and bomb fuses keep moving.'],
     ['pow', 'Collector: new shots deal 4 damage for ' + seconds(L.CONFIG.powerTicks) + '.', 'Normal shots: 1; max-upgrade shots: 2.'],
-    ['shield', 'Collector: blocks damage for ' + seconds(L.CONFIG.shieldTicks) + '.', 'Protects your tank; HQ stays vulnerable.'],
-    ['gate', 'Blocks enemy tanks + shells near HQ.', seconds(L.CONFIG.gateTicks) + '; does not shield your tank.'],
+    ['shield', 'Collector: blocks damage for ' + seconds(L.CONFIG.shieldTicks) + '.', 'Protects your tank; '+hqName()+' stays vulnerable.'],
+    ['gate', 'Blocks enemy tanks + shells near '+hqName()+'.', seconds(L.CONFIG.gateTicks) + '; does not shield your tank.'],
     ['speed', 'Collector: moves twice as fast for ' + seconds(L.CONFIG.speedTicks) + '.', 'Applies to new steps; shots unchanged.'],
     ['score5', '+5 score. Immediate.', 'Also updates the session high score.'],
     ['score10', '+10 score. Immediate.', 'Also updates the session high score.'],
@@ -1353,9 +1393,10 @@ function drawHelp() {
   drawPanel(100, 370, 1400, 530);
   guide.forEach(([kind, effect, condition], i) => {
     const x = 132 + Math.floor(i / 6) * 700, y = 392 + (i % 6) * 83;
-    drawSprite(DATA.manifest.items[kind], x + 44, y + 68, hdEnabled());
+    const icon = DATA.manifest.items[kind];
+    drawSprite(icon, x + 44, y + 68, hdEnabled(), neonEnabled() && BE_NEON.sprites[icon.file]);
     ctx.textAlign = 'left'; ctx.fillStyle = UI.gold; ctx.font = '700 27px ' + UI.font;
-    ctx.fillText(ITEM_LABELS[kind], x + 108, y + 20);
+    ctx.fillText(itemLabel(kind), x + 108, y + 20);
     ctx.fillStyle = UI.text; ctx.font = '500 22px ' + UI.font;
     ctx.fillText(effect, x + 108, y + 45);
     ctx.fillStyle = UI.muted; ctx.fillText(condition, x + 108, y + 70);
@@ -1372,12 +1413,12 @@ function drawHelp() {
 function drawFaction() {
   backdrop();
   uiBegin();
-  titleBlock(selectedMode.toUpperCase(), 'CHOOSE FACTION', 'One shared campaign · Allies or German');
+  titleBlock(selectedMode.toUpperCase(), 'CHOOSE FACTION', neonEnabled() ? 'One shared campaign' : 'One shared campaign · Allies or German');
   const cards = factionLayout();
   const info = [
-    { name: 'ALLIES', color: UI.allies, set: 'playerAllies',
+    { side: 'allies', color: neonEnabled() ? '#51caff' : UI.allies, set: 'playerAllies',
       desc: ['Advance west → east', 'Levels 1 – 20'] },
-    { name: 'GERMAN', color: UI.german, set: 'playerGerman',
+    { side: 'german', color: neonEnabled() ? '#ff4b93' : UI.german, set: 'playerGerman',
       desc: ['Advance east → west', 'Levels 20 – 1'] },
   ];
   cards.forEach((r, i) => {
@@ -1405,9 +1446,16 @@ function drawFaction() {
     // large sharp tank sprite
     const meta = DATA.manifest.tanks[info[i].set][3];
     const im = images[meta.file];
+    const skin = neonEnabled() && availableArt(null, BE_NEON.players[info[i].side][0][0]);
     const tw = 360, th = tw * meta.h / meta.w;
     if (hdEnabled()) {
       drawHD('portrait/' + meta.file, r.x + (r.w - tw) / 2, r.y + 78, tw, th);
+    } else if (skin) {
+      ctx.save();
+      ctx.translate(r.x + r.w / 2, r.y + 355);
+      ctx.scale(3.7, 3.7);
+      drawSprite(skin, 0, 0);
+      ctx.restore();
     } else if (im && im.complete) {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(im, r.x + (r.w - tw) / 2, r.y + 78, tw, th);
@@ -1415,9 +1463,9 @@ function drawFaction() {
     }
     ctx.textAlign = 'center';
     try { ctx.letterSpacing = '6px'; } catch (e) {}
-    ctx.font = '800 68px ' + UI.font;
+    ctx.font = '800 ' + (neonEnabled() ? 36 : 68) + 'px ' + UI.font;
     ctx.fillStyle = selected ? '#ffffff' : UI.text;
-    ctx.fillText(info[i].name, r.x + r.w / 2, r.y + 440);
+    ctx.fillText(factionName(info[i].side), r.x + r.w / 2, r.y + 440);
     try { ctx.letterSpacing = '0px'; } catch (e) {}
     ctx.font = '500 31px ' + UI.font;
     ctx.fillStyle = UI.muted;
@@ -1452,7 +1500,7 @@ function drawPassword() {
 function drawEurope() {
   backdrop();
   uiBegin();
-  const fname = faction === 'allies' ? 'ALLIES' : 'GERMAN';
+  const fname = factionName(faction);
   titleBlock(fname + ' CAMPAIGN', 'LEVEL ' + (level + 1),
              'Passcode for this level (info only): ' +
              L.PASS_CODES[faction === 'allies' ? 0 : 1][level]);
@@ -1460,7 +1508,7 @@ function drawEurope() {
   ctx.textAlign = 'center';
   ctx.font = '500 34px ' + UI.font; ctx.fillStyle = UI.muted;
   ctx.fillText('Destroy all 60 enemy tanks.', W / 2, 540);
-  ctx.fillText('Protect your HQ — one hit ends the level.', W / 2, 596);
+  ctx.fillText('Protect your ' + hqName() + ' — one hit ends the level.', W / 2, 596);
   ctx.font = '700 34px ' + UI.font; ctx.fillStyle = UI.khaki;
   ctx.fillText('WASD / arrows move · Space fire · Alt airstrike', W / 2, 680);
   drawButton(continueLayout(), 'CONTINUE', null, true);
@@ -1628,7 +1676,7 @@ loadImages(() => requestAnimationFrame(frame));
 // Test hook (headless flow tests): read-only view of flow state.
 window.BE_SHELL_PROFILE = shellVisualProfile;
 window.BE_FLOW = { get screen() { return screen; },
-                   get theme() { return hdEnabled() ? 'hd' : 'classic'; },
+                   get theme() { return hdEnabled() ? 'hd' : neonEnabled() ? 'neon' : 'classic'; },
                    get game() { return game; },
                    get selectedMode(){return selectedMode;},get modeMenuSel(){return modeMenuSel;},get ready(){return ready.slice();},
                    get faction() { return faction; },

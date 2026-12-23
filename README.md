@@ -2,7 +2,7 @@
 
 Offline, single-file tank game with **SINGLE** and same-keyboard cooperative **MULTI** modes. Open [BattleEurope/BattleEurope.html](BattleEurope/BattleEurope.html). See [controls and gameplay](BattleEurope/README.md) and the [two-player specification](BattleEurope/TWO-PLAYER-RESEARCH.md).
 
-Press **T** on the title menu or click the theme control to switch between Classic and Tank Arena HD. The HD preview covers the first mission for both factions and both modes. Later missions use the Classic battlefield artwork. The game remembers your choice. Add `?theme=hd` or `?theme=classic` to try a theme for a single visit.
+Classic is the default. Press **T** on the title menu or click the theme control to cycle through Classic, Tank Arena HD and Neon Strike. All three themes are available throughout the 20-map campaign in solo and local co-op. The game remembers your choice. Use `?theme=classic`, `?theme=hd` or `?theme=neon` for a one-visit override.
 
 Rebuild both offline and Pages copies from the project root:
 

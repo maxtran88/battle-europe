@@ -42,7 +42,7 @@ function boot() {
     requestAnimationFrame() {}, addEventListener: (k, f) => (handlers[k] ||= []).push(f) };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  for (const file of ['assets/data.js', 'js/input.js', 'js/logic.js', 'js/debuglog.js', 'js/audio.js', 'js/main.js'])
+  for (const file of ['assets/data.js', 'js/input.js', 'js/logic.js', 'js/debuglog.js', 'js/audio.js', 'js/neon.js', 'js/main.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), sandbox);
   vm.runInContext('startGame()', sandbox);
   const g = prepare(sandbox.BE_FLOW.game);
