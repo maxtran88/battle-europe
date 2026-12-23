@@ -30,12 +30,16 @@ def read(*parts):
         return f.read()
 
 html = read('index.html')
-build = datetime.now(timezone.utc).isoformat(timespec='seconds')
+epoch = os.environ.get('SOURCE_DATE_EPOCH')
+build_time = datetime.fromtimestamp(int(epoch), timezone.utc) if epoch else datetime.now(timezone.utc)
+build = build_time.isoformat(timespec='seconds')
 html = html.replace(
     '<script src="assets/data.js"></script>',
     '<script>window.BE_BUILD = ' + json.dumps(build) + ';\n'
     'window.BE_ASSETS = ' + json.dumps(assets) + ';</script>\n'
     '<script>\n' + read('assets', 'data.js') + '\n</script>')
+html = html.replace('<script src="assets/tank-arena-hd.js"></script>',
+                    '<script>\n' + read('assets', 'tank-arena-hd.js') + '\n</script>')
 for name in ('input.js', 'logic.js', 'debuglog.js', 'audio.js', 'neon.js', 'main.js'):
     html = html.replace(f'<script src="js/{name}"></script>',
                         '<script>\n' + read('js', name) + '\n</script>')

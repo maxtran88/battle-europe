@@ -2,6 +2,8 @@
 
 Offline, single-file tank game with **SINGLE** and same-keyboard cooperative **MULTI** modes. Open [BattleEurope/BattleEurope.html](BattleEurope/BattleEurope.html). See [controls and gameplay](BattleEurope/README.md) and the [two-player specification](BattleEurope/TWO-PLAYER-RESEARCH.md).
 
+Classic is the default. Press **T** on the title menu or click the theme control to cycle through Classic, Tank Arena HD and Neon Strike. All three themes are available throughout the 20-map campaign in solo and local co-op. The game remembers your choice. Use `?theme=classic`, `?theme=hd` or `?theme=neon` for a one-visit override.
+
 Rebuild both offline and Pages copies from the project root:
 
 ```sh
@@ -9,6 +11,8 @@ python3 BattleEurope/remake-prototype/tools/make_single_file.py
 ```
 
 The build writes identical self-contained games to `BattleEurope/BattleEurope.html` and `docs/index.html`, and creates `docs/.nojekyll`. No package install or runtime server is needed.
+
+To repack the HD atlas, keep the approved Muse v2 terrain and enemies/rewards sheets, v3 tree sheet, v4 fences and upright palms sheets, v5 faction tank sheets, and `SPRITE-WALLS-THIN-HD-V6.webp` / `SPRITE-SANDBAG-TOWER-HD-V6.webp` in the repository root. Run `python3 BattleEurope/remake-prototype/tools/make_hd_assets.py` with Pillow, then rebuild the HTML. Aligned authored tank poses are cropped as a unit and reflected as a whole where a row repeats a pose or crosses the hull axis. The HD renderer uses the muzzle from the same crop. Run `python3 BattleEurope/remake-prototype/tests/hd_wall_seams.py` and `python3 BattleEurope/remake-prototype/tests/hd_fence_seams.py` to check joins in the packed artwork.
 
 ## Publish with GitHub Pages yourself
 

@@ -10,7 +10,9 @@ function start(side, mode, theme) {
   math.random = () => .271828;
   const b = boot({ globals: { Math: math } });
   assert.equal(b.flow.theme, 'classic');
+  if (theme !== 'classic') b.tap('KeyT');
   if (theme === 'neon') b.tap('KeyT');
+  assert.equal(b.flow.theme, theme);
   if (mode === 'multi') b.tap('ArrowDown');
   b.tap('Enter');
   b.tap('Enter');
@@ -27,7 +29,9 @@ function start(side, mode, theme) {
 
 test('shared menu theme toggle works by mouse and keyboard and ignores repeat', () => {
   const b = boot();
-  b.click(1350, 564);
+  b.click(1275, 77);
+  assert.equal(b.flow.theme, 'hd');
+  b.click(1275, 77);
   assert.equal(b.flow.theme, 'neon');
   b.down('KeyT', { repeat: true });
   assert.equal(b.flow.theme, 'neon');
@@ -39,9 +43,11 @@ for (const side of ['allies', 'german']) for (const mode of ['single', 'multi'])
   test(`level 1 theme parity, ${side} ${mode}`, () => {
     const classic = start(side, mode, 'classic');
     const neon = start(side, mode, 'neon');
-    const games = [classic, neon];
+    const hd = start(side, mode, 'hd');
+    const games = [classic, hd, neon];
     const snapshot = b => JSON.stringify(b.flow.game);
     assert.equal(neon.flow.game.mapIndex, side === 'allies' ? 0 : 19);
+    assert.equal(snapshot(hd), snapshot(classic));
     assert.equal(snapshot(neon), snapshot(classic));
 
     const color = side === 'allies' ? 'azure' : 'crimson';
@@ -76,6 +82,7 @@ for (const side of ['allies', 'german']) for (const mode of ['single', 'multi'])
       }
       for (let frame = 0; frame < 24; frame++) {
         for (const b of games) b.frames(1, 60);
+        assert.equal(snapshot(hd), snapshot(classic));
         assert.equal(snapshot(neon), snapshot(classic));
       }
       for (const b of games) b.up(key);
@@ -139,9 +146,9 @@ function checkMuzzle(b, actor, heading, owner, meta) {
   assert.ok(Math.abs(tip.y - (27 + (meta.muzzle[1] - meta.h) * 3)) < 1e-9);
 }
 
-test('Muse tiles and rewards use the original slot sizes and only approved props are mapped', () => {
+test('Muse shore trees and rewards use the original slot sizes', () => {
   const b = boot();
-  const patIds = [336,337,338,339,340,342,391,396,398,402,403,404,405,475,478];
+  const patIds = [336,337,338,339,340,342];
   for (const id of patIds) {
     const slot = [0,19].flatMap(map => Object.values(b.data.levels[map].tiles)).find(tile => tile.sprite === id);
     const sprite = b.evaluate(`BE_NEON.sprites[${id}]`);
@@ -183,10 +190,11 @@ test('opening-map standing and damaged tree slots use the specified transparent 
 });
 
 for (const side of ['allies', 'german']) for (const mode of ['single', 'multi']) {
-  test(`all 20 levels preserve seeded gameplay state with Neon in ${side} ${mode}`, () => {
+  test(`all 20 levels preserve seeded gameplay state across all themes in ${side} ${mode}`, () => {
     const classic = start(side, mode, 'classic');
     const neon = start(side, mode, 'neon');
-    const games = [classic, neon];
+    const hd = start(side, mode, 'hd');
+    const games = [classic, hd, neon];
     const snapshot = b => JSON.stringify(b.flow.game);
     const { sprites, cores } = neon.evaluate('BE_NEON');
     for (let level = 0; level < 20; level++) {
@@ -196,6 +204,7 @@ for (const side of ['allies', 'german']) for (const mode of ['single', 'multi'])
         b.frames();
       }
       assert.equal(neon.flow.game.mapIndex, side === 'allies' ? level : 19 - level, context);
+      assert.equal(snapshot(hd), snapshot(classic), context);
       assert.equal(snapshot(neon), snapshot(classic), context);
       const artBySlot = new Map(Object.values(classic.flow.game.tiles).map(tile => [
         tile.file, (cores[side][tile.sprite] || sprites[tile.sprite] || tile).file,
@@ -213,6 +222,7 @@ for (const side of ['allies', 'german']) for (const mode of ['single', 'multi'])
         }
         for (let frame = 0; frame < 16; frame++) {
           for (const b of games) b.frames(1, 100);
+          assert.equal(snapshot(hd), snapshot(classic), context);
           assert.equal(snapshot(neon), snapshot(classic), context);
         }
         for (const b of games) b.up(key);
@@ -227,14 +237,12 @@ test('supplementary PAT art keeps Classic draw rectangles and terrain anchors', 
   const slots = new Map(b.data.levels.flatMap(level => Object.values(level.tiles))
     .map(tile => [tile.sprite, tile]));
   const remapped = Object.entries(sprites).filter(([, sprite]) => sprite.file.startsWith('neon/gatz-'));
-  assert.ok(remapped.length > 300);
+  assert.ok(remapped.length > 150);
   for (const [id, sprite] of remapped) {
     const slot = slots.get(Number(id));
     assert.deepEqual([sprite.w, sprite.h, sprite.left], [slot.w, slot.h, slot.w / 2], slot.file);
     assert.ok(Math.abs(sprite.anchor - slot.anchor) < 1e-9, slot.file);
   }
-  assert.equal(sprites[263].flip, true, 'NW–SE wall crop is mirrored for SW–NE');
-  assert.equal(sprites[264].flip, false);
   assert.equal(sprites[242].file, 'neon/gatz3-tile-s242.png');
 });
 
@@ -244,10 +252,10 @@ test('later materials and props retain their Classic PAT slot geometry', () => {
   const slots = new Map(b.data.levels.flatMap(level => Object.values(level.tiles))
     .map(tile => [tile.sprite, tile]));
   const roundTwo = Object.entries(sprites).filter(([, sprite]) => sprite.file.startsWith('neon/gatz2-'));
-  assert.equal(roundTwo.length, 102);
+  assert.equal(roundTwo.length, 100);
   const roundThree = Object.entries(sprites).filter(([, sprite]) => sprite.file.startsWith('neon/gatz3-'));
   assert.equal(roundThree.length, 61);
-  const finalSheet = [147,149,152,153,154,587,602,608,609,748].map(id => [id, sprites[id]]);
+  const finalSheet = [147,149,152,153,154,587,602,748].map(id => [id, sprites[id]]);
   for (const [id, sprite] of [...roundTwo, ...roundThree, ...finalSheet]) {
     const slot = slots.get(Number(id));
     assert.deepEqual([sprite.w, sprite.h, sprite.left], [slot.w, slot.h, slot.w / 2], slot.file);
@@ -263,4 +271,30 @@ test('later materials and props retain their Classic PAT slot geometry', () => {
   }
   assert.equal(sprites[745].flip, true);
   assert.equal(sprites[744].flip, false);
+});
+
+test('Neon walls use Classic rectangles and unique atlas crops across all barrier families', () => {
+  const b = boot({ search: '?theme=neon' });
+  const filename = 'neon/wall-atlas.png';
+  const png = fs.readFileSync(path.join(__dirname, '../assets', filename));
+  const atlasWidth = png.readUInt32BE(16), atlasHeight = png.readUInt32BE(20);
+  const sprites = b.evaluate('BE_NEON.sprites');
+  const slots = new Map(b.data.levels.flatMap(level => Object.values(level.tiles))
+    .map(tile => [tile.sprite, tile]));
+  const walls = Object.entries(sprites).filter(([, sprite]) => sprite.file === filename);
+  assert.equal(walls.length, 245);
+  const crops = new Set();
+  for (const [id, sprite] of walls) {
+    const slot = slots.get(Number(id));
+    assert.deepEqual([sprite.w, sprite.h, sprite.anchor], [slot.w, slot.h, slot.anchor], slot.file);
+    assert.equal(sprite.left, undefined, slot.file);
+    assert.equal(sprite.flip, undefined, slot.file);
+    const [x,y,w,h] = sprite.source;
+    assert.ok(x >= 0 && y >= 0 && x + w <= atlasWidth && y + h <= atlasHeight, slot.file);
+    assert.deepEqual([w,h], [slot.w * 3, slot.h * 3], slot.file);
+    assert.ok(!crops.has(x + ',' + y), slot.file);
+    crops.add(x + ',' + y);
+  }
+  for (const id of [263,264,296,308,314,315,391,396,398,403,404,405,478,481,608,609,666,674])
+    assert.equal(sprites[id].file, filename, slots.get(id).file);
 });

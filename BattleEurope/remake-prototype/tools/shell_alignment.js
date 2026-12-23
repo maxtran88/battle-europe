@@ -3,8 +3,8 @@
 const fs=require('node:fs'),path=require('node:path');
 const boot=require('../tests/browser-harness');
 const DIRS=[[1,.5],[-1,.5],[-1,-.5],[1,-.5]];
-function sample(html) {
-  const b=boot(html?{html}:{}),cases=[];
+function sample(html, search) {
+  const b=boot({html,search}),cases=[];
   for(const side of ['allies','german']) {
     b.evaluate(`faction='${side}';selectedMode='single';startGame()`);
     for(let tier=0;tier<5;tier++)for(let heading=0;heading<4;heading++)
@@ -17,7 +17,8 @@ function sample(html) {
           const shot=L.firePlayer(game,game.player);globalThis.alignmentShell=game.shells[0];
           alignmentShell.type=${damage===1?1:2};playEvents([shot]);}`);
         const origin=b.evaluate('iso(alignmentOrigin.x,alignmentOrigin.y)');
-        const muzzle=[(meta.muzzle[0]-meta.w/2)*3,27+(meta.muzzle[1]-meta.h)*3];
+        const art=b.flow.theme==='hd'&&b.evaluate(`HD.vehicles['${meta.file}']`);
+        const muzzle=art?[art[2],27+art[3]]:[(meta.muzzle[0]-meta.w/2)*3,27+(meta.muzzle[1]-meta.h)*3];
         const [dx,dy]=DIRS[heading],len=Math.hypot(dx,dy),axis=[dx/len,dy/len];
         for(const [phase,time] of [['spawn',10.25],['mid',13]]) {
           b.draws.length=b.calls.length=0;
