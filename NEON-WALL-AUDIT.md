@@ -2,9 +2,26 @@
 
 The atlas covers **245 barrier slots** and **3,063 initial placements** across **20 maps**. Placement counts use one copy of each map. The initial layouts use 162 slots. Following the original terrain-damage table from those layouts reaches all 83 additional slots.
 
-Each atlas crop retains the corresponding Classic PNG's alpha mask and the renderer's original draw size, center and diamond-bottom anchor. The offline generator remaps visible pixels using material colors sampled from the supplied Gatz and Muse crops. It preserves the existing wall crest, face, substrate and damage profile. The Neon renderer reads the atlas using the same tile position and depth order as before.
+The current atlas uses Gatz's source pixels from neon-walls-redrawn.webp for all 245 barrier faces. The generator removes the magenta background and projects the keyed textures into the original geometry. Each crop keeps the exact alpha mask, draw size, center and diamond-bottom anchor from 396f96b. Straight walls use a continuous 2:1 isometric plane on each axis so their light strips align across tile joins. The existing terrain pixels beneath the barriers retain their colors.
 
-The table groups the corrected slots by the material applied. The last column records the previous mapping and any horizontal flip. Dimensions are 3× game pixels and anchor coordinates are measured from the crop's top left.
+| Sheet cell | Use | Slots |
+| --- | --- | ---: |
+| R1C1 | SW–NE straight walls and fences | 31 |
+| R1C2 | NW–SE straight walls and fences | 30 |
+| R1C3 | Front and offset corners | 26 |
+| R1C4 | Rear corners, projected to the original rear crest | 5 |
+| R2C1 | SW–NE damage stages | 43 |
+| R2C2 | NW–SE damage stages | 40 |
+| R2C3 | Energy gate panels | 2 |
+| R2C4 | End posts and round stockades | 42 |
+| R3C1 | SW–NE sandbag and rounded stack profiles | 8 |
+| R3C2 | NW–SE sandbag and rounded stack profiles, mirrored | 7 |
+| R3C3 | Low wire layouts, mirrored to match their PATs | 7 |
+| R3C4 | Tall wire layouts, mirrored to match their PATs | 4 |
+
+The rear cell has the same painted perspective as the front cell. The projection places its arms on the existing rear geometry. The sheet's two sandbag poses share one screen direction, and both wire poses share the other. The mirrored inputs above follow the directions of the original map slots.
+
+The inventory below groups the slots from the original alignment audit. The last column records the mapping before 396f96b. Dimensions are 3× game pixels and anchor coordinates are measured from the crop's top left.
 
 The gate panels in this audit are PAT 296 and 308. The temporary gate power-up and its collision behavior use the original game logic. The separate Energy Core artwork and freestanding watchtowers were outside the wall-segment audit. All audited slots have Neon art. Open ends and gaps from Classic retain the original spacing.
 
