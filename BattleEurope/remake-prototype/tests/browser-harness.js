@@ -6,7 +6,10 @@ module.exports=function boot(options={}){
   const storage=options.storage||new Map();
   const ctx=new Proxy({
     fillText:(text,x,y,maxWidth)=>texts.push({text,x,y,maxWidth}),
-    drawImage:(im,x,y,w,h)=>draws.push({file:fileNames.get(im.src)||im.src.replace(/^assets\//,''),x,y,w,h}),
+    drawImage:(im,...coords)=>{
+      const [x,y,w,h]=coords.slice(-4);
+      draws.push({file:fileNames.get(im.src)||im.src.replace(/^assets\//,''),x,y,w,h});
+    },
     measureText:t=>({width:String(t).length*12}),
     createLinearGradient:()=>({addColorStop(){}}),
   },{get:(t,k)=>k in t?t[k]:(...args)=>calls.push({name:k,args})});
@@ -26,7 +29,7 @@ module.exports=function boot(options={}){
   sandbox.window=sandbox;vm.createContext(sandbox);
   if(options.html){
     for(const match of fs.readFileSync(options.html,'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(match[1],sandbox);
-  }else for(const file of ['assets/data.js','js/input.js','js/logic.js','js/debuglog.js','js/audio.js','js/main.js'])
+  }else for(const file of ['assets/data.js','js/input.js','js/logic.js','js/debuglog.js','js/audio.js','js/neon.js','js/main.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),sandbox,{filename:file});
   const fileNames=new Map(Object.entries(sandbox.BE_ASSETS||{}).map(([file,src])=>[src,file]));
   const down=(code,opts={})=>(handlers.keydown||[]).forEach(fn=>fn({code,repeat:false,timeStamp:now,preventDefault(){},...opts}));

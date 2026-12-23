@@ -336,7 +336,7 @@ function boot() {
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  for (const f of ['assets/data.js', 'js/input.js', 'js/logic.js', 'js/debuglog.js', 'js/audio.js', 'js/main.js'])
+  for (const f of ['assets/data.js', 'js/input.js', 'js/logic.js', 'js/debuglog.js', 'js/audio.js', 'js/neon.js', 'js/main.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'),
                     sandbox, { filename: f });
   const prevented = [];

@@ -16,6 +16,7 @@ adir = os.path.join(ROOT, 'assets')
 assets = {}
 for directory, prefix, types in (
     (adir, '', {'.png': 'image/png'}),
+    (os.path.join(adir, 'neon'), 'neon/', {'.png': 'image/png'}),
     (os.path.join(adir, 'audio'), 'audio/', {'.mp3': 'audio/mpeg', '.wav': 'audio/wav'}),
 ):
     for name in sorted(os.listdir(directory)):
@@ -35,7 +36,7 @@ html = html.replace(
     '<script>window.BE_BUILD = ' + json.dumps(build) + ';\n'
     'window.BE_ASSETS = ' + json.dumps(assets) + ';</script>\n'
     '<script>\n' + read('assets', 'data.js') + '\n</script>')
-for name in ('input.js', 'logic.js', 'debuglog.js', 'audio.js', 'main.js'):
+for name in ('input.js', 'logic.js', 'debuglog.js', 'audio.js', 'neon.js', 'main.js'):
     html = html.replace(f'<script src="js/{name}"></script>',
                         '<script>\n' + read('js', name) + '\n</script>')
 assert 'src="assets/' not in html and 'src="js/' not in html
