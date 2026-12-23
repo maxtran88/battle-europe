@@ -10,6 +10,23 @@ const resolve = name => path.join(__dirname,'../assets',name);
 const plain = v => JSON.parse(JSON.stringify(v));
 const regions = b => new Set(b.draws.map(d => d.region).filter(Boolean));
 
+test('HD menu uses the full-frame menu background without changing Classic or Neon', () => {
+  const hdMenu = hd();
+  hdMenu.frames();
+  const background = hdMenu.draws.find(d => d.file === 'hd-menu-background.webp');
+  assert.deepEqual([background.x, background.y, background.w, background.h], [0, 0, 1600, 1200]);
+  assert.equal(hdMenu.texts.find(t => t.text === 'TANK ARENA HD').x, 405);
+  assert.equal(hdMenu.evaluate('menuLayout()[0].x'), 55, 'HD menu buttons use the left dark space');
+  for (const theme of ['classic', 'neon']) {
+    const b = boot({search:`?theme=${theme}`});
+    b.frames();
+    assert.ok(!b.draws.some(d => d.file === 'hd-menu-background.webp'), `${theme} keeps its background`);
+  }
+  hdMenu.startSingle();
+  hdMenu.frames();
+  assert.ok(!hdMenu.draws.some(d => d.file === 'hd-menu-background.webp'), 'gameplay keeps its own background');
+});
+
 test('theme switch works by keyboard and mouse, persists, and supports a URL override', () => {
   const b = boot();
   b.frames();
@@ -19,7 +36,7 @@ test('theme switch works by keyboard and mouse, persists, and supports a URL ove
   b.frames(20);
   assert.equal(b.flow.theme,'hd');
   assert.ok(b.texts.some(t => t.text === 'TANK ARENA HD'));
-  assert.ok(regions(b).has('menu'));
+  assert.ok(b.draws.some(d => d.file === 'hd-menu-background.webp'));
   assert.equal(boot({storage:b.storage}).flow.theme,'hd');
   assert.equal(boot({storage:b.storage,search:'?theme=classic'}).flow.theme,'classic');
   b.click(1275,77);

@@ -16,6 +16,7 @@ const DATA = window.BE_DATA, L = window.BE_LOGIC;
 const params = new URLSearchParams(location.search);
 const tickHz = parseFloat(params.get('tick')) || L.CONFIG.tickHz;
 const HD = window.BE_HD;
+const HD_MENU_BG = 'hd-menu-background.webp';
 const THEMES = ['classic', 'hd', 'neon'];
 let theme = 'classic';
 try {
@@ -33,6 +34,7 @@ function loadImages(done) {
   walk(DATA.manifest);
   walk(BE_NEON);
   walk(HD?.atlas);
+  files.add(HD_MENU_BG);
   for (const level of DATA.levels || []) walk(level.tiles);
   let left = files.size;
   for (const f of files) {
@@ -369,7 +371,8 @@ addEventListener('keyup',e=>{
 /* ---- modern menu UI: layouts shared by drawing + mouse hit-tests ---- */
 const PAD_KEYS = ['1','2','3','4','5','6','7','8','9','DEL','0','OK'];
 function menuLayout() {
-  return MENU_ITEMS.map((_, i) => ({ x: 470, y: 512 + i * 132, w: 660, h: 104 }));
+  const hdMenu = hdMenuBackground();
+  return MENU_ITEMS.map((_, i) => ({ x: hdMenu ? 55 : 470, y: 512 + i * 132, w: hdMenu ? 690 : 660, h: 104 }));
 }
 const themeButton = { x: 1030, y: 48, w: 490, h: 58 };
 function toggleTheme() {
@@ -525,6 +528,9 @@ function iso(x, y) { return [(x - y) * STEP_X, (x + y) * STEP_Y]; }
 
 function hdEnabled() {
   return theme === 'hd' && !!images[HD?.atlas.file]?.complete;
+}
+function hdMenuBackground() {
+  return hdEnabled() && !!images[HD_MENU_BG]?.complete && images[HD_MENU_BG].naturalWidth !== 0;
 }
 function vehicleKey(meta, enemy) {
   if (enemy && meta.file.startsWith('tank-enemy'))
@@ -1178,6 +1184,11 @@ function rr(x, y, w, h, r) {
   ctx.closePath();
 }
 function backdrop() {
+  if (screen === 'menu' && hdMenuBackground()) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(images[HD_MENU_BG], 0, 0, W, H);
+    return;
+  }
   if (hdEnabled()) {
     ctx.imageSmoothingEnabled = true;
     drawHD('menu', 0, 0, W, H);
@@ -1212,27 +1223,27 @@ function uiBegin() {
   try { ctx.letterSpacing = '0px'; } catch (e) {}
 }
 function uiEnd() { ctx.restore(); }
-function titleBlock(eyebrow, title, sub) {
+function titleBlock(eyebrow, title, sub, centerX = W / 2, titleSize = 104) {
   ctx.textAlign = 'center';
   try { ctx.letterSpacing = '10px'; } catch (e) {}
   ctx.fillStyle = UI.khaki;
   ctx.font = '700 30px ' + UI.font;
-  ctx.fillText(eyebrow, W / 2, 128);
+  ctx.fillText(eyebrow, centerX, 128);
   try { ctx.letterSpacing = '4px'; } catch (e) {}
   ctx.fillStyle = UI.text;
-  ctx.font = '800 104px ' + UI.font;
+  ctx.font = '800 ' + titleSize + 'px ' + UI.font;
   ctx.shadowColor = 'rgba(0,0,0,0.65)'; ctx.shadowBlur = 18;
   ctx.shadowOffsetY = 5;
-  ctx.fillText(title, W / 2, 238);
+  ctx.fillText(title, centerX, 238);
   ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
   try { ctx.letterSpacing = '0px'; } catch (e) {}
   // gold rule under title
   ctx.fillStyle = UI.gold;
-  ctx.fillRect(W / 2 - 150, 272, 300, 5);
+  ctx.fillRect(centerX - 150, 272, 300, 5);
   if (sub) {
     ctx.fillStyle = UI.muted;
     ctx.font = '500 34px ' + UI.font;
-    ctx.fillText(sub, W / 2, 338);
+    ctx.fillText(sub, centerX, 338);
   }
 }
 function footerHint(text) {
@@ -1333,7 +1344,8 @@ function drawMenu() {
   backdrop();
   uiBegin();
   const hd = hdEnabled();
-  if (hd) {
+  const menuBg = hdMenuBackground();
+  if (hd && !menuBg) {
     for (const [side,heading,x] of [['allies',0,115],['german',1,1155]]) {
       const meta = DATA.manifest.playerTiers[side][3][heading];
       const width = 330, height = width * meta.h / meta.w;
@@ -1341,7 +1353,7 @@ function drawMenu() {
     }
   }
   titleBlock(hd ? 'BATTLE EUROPE' : 'HD REMAKE', hd ? 'TANK ARENA HD' : neonEnabled() ? 'NEON STRIKE' : 'BATTLE EUROPE',
-             'Isometric tank warfare · 20 levels');
+             'Isometric tank warfare · 20 levels', menuBg ? 405 : undefined, menuBg ? 90 : undefined);
   menuLayout().forEach((r, i) =>
     drawButton(r, MENU_ITEMS[i][0], MENU_ITEMS[i][1].replace('HQ', hqName()), i === menuSel));
   const {x,y,w,h} = themeButton;

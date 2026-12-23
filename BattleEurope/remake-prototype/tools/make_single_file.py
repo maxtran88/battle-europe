@@ -15,7 +15,7 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(PACKAGE_DIR, 'BattleEur
 adir = os.path.join(ROOT, 'assets')
 assets = {}
 for directory, prefix, types in (
-    (adir, '', {'.png': 'image/png'}),
+    (adir, '', {'.png': 'image/png', '.webp': 'image/webp'}),
     (os.path.join(adir, 'neon'), 'neon/', {'.png': 'image/png'}),
     (os.path.join(adir, 'audio'), 'audio/', {'.mp3': 'audio/mpeg', '.wav': 'audio/wav'}),
 ):

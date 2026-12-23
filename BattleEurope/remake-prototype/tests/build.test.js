@@ -13,8 +13,9 @@ const files=fs.readdirSync(path.join(prototype,'assets')).filter(f=>f.endsWith('
 assert.equal(files.length,737);
 const neonFiles=fs.readdirSync(path.join(prototype,'assets/neon')).map(file=>'neon/'+file);
 files.push(...neonFiles);
-assert.equal(Object.keys(sandbox.window.BE_ASSETS).length,files.length+8);
+assert.equal(Object.keys(sandbox.window.BE_ASSETS).length,files.length+9);
 for(const file of files)assert.equal(sandbox.window.BE_ASSETS[file],'data:image/png;base64,'+fs.readFileSync(path.join(prototype,'assets',file)).toString('base64'),file);
+assert.equal(sandbox.window.BE_ASSETS['hd-menu-background.webp'],'data:image/webp;base64,'+fs.readFileSync(path.join(prototype,'assets/hd-menu-background.webp')).toString('base64'));
 for(const name of ['TITLE.mp3','OPTION.mp3','WAR1.mp3','WAR2.mp3','WAR3.mp3','WAR4.mp3','TANKBOMB.wav','HBOMB.wav']){
  const file='audio/'+name,mime=name.endsWith('.mp3')?'audio/mpeg':'audio/wav';
  assert.equal(sandbox.window.BE_ASSETS[file],`data:${mime};base64,`+fs.readFileSync(path.join(prototype,'assets',file)).toString('base64'),file);
